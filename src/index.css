@@ -1,0 +1,494 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-obsidian: #0e131c;
+  --color-slate-ink: #121824;
+  --color-ice: #eef3fa;
+  --color-steel: #7fb0ee;
+  --color-mint: #4fd1a2;
+  --color-amber-soft: #ecc170;
+  --color-coral: #ee7784;
+}
+
+:root {
+  color-scheme: dark;
+  --xz-bg: #0e131c;
+  --xz-surface: rgba(20, 27, 39, 0.62);
+  --xz-surface-strong: rgba(18, 24, 36, 0.8);
+  --xz-text: #f2f6fc;
+  --xz-text-muted: #9aa7bc;
+  --xz-text-dim: #738199;
+  --xz-accent: #7fb0ee;
+
+  /* Sculptural Neumorphism + Liquid Glass shadow tokens */
+  --neu-raise-sm:
+    -4px -4px 10px rgba(255, 255, 255, 0.036),
+    6px 6px 16px rgba(3, 5, 10, 0.66),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.28);
+
+  --neu-raise-md:
+    -7px -7px 18px rgba(255, 255, 255, 0.038),
+    12px 12px 28px rgba(2, 4, 9, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 1px 0 0 rgba(255, 255, 255, 0.05),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.34);
+
+  --neu-raise-lg:
+    -10px -10px 26px rgba(255, 255, 255, 0.044),
+    18px 20px 44px rgba(1, 3, 8, 0.86),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 1px 0 0 rgba(255, 255, 255, 0.07),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.36);
+
+  --neu-inset:
+    inset 4px 4px 10px rgba(3, 5, 10, 0.72),
+    inset -3px -3px 8px rgba(255, 255, 255, 0.042);
+
+  --neu-inset-sm:
+    inset 3px 3px 7px rgba(3, 5, 10, 0.65),
+    inset -2px -2px 6px rgba(255, 255, 255, 0.038);
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+html,
+body {
+  background-color: var(--xz-bg);
+  color: var(--xz-text);
+  font-family: var(--font-sans);
+  min-height: 100%;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  background-image:
+    radial-gradient(ellipse 980px 560px at 8% -6%, rgba(127, 176, 238, 0.14), transparent 60%),
+    radial-gradient(ellipse 780px 520px at 94% 6%, rgba(214, 226, 245, 0.09), transparent 58%),
+    radial-gradient(ellipse 680px 520px at 48% 102%, rgba(79, 209, 162, 0.06), transparent 62%),
+    linear-gradient(160deg, #101621 0%, #0d121b 52%, #0b1018 100%);
+  background-attachment: fixed;
+}
+
+h1,
+h2,
+h3,
+h4,
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-arabic {
+  font-family: "Noto Naskh Arabic", "Amiri", serif;
+}
+
+/* Precision soft drafting grid backdrop */
+.bg-glass-grid {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
+  background-size: 44px 44px;
+}
+
+/* ============================================================================
+   NEUMORPHISM + LIQUID GLASS SURFACE SYSTEM (applies across all 22 tools)
+   ============================================================================ */
+
+.glass-panel {
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.018) 55%, rgba(255, 255, 255, 0.032) 100%),
+    rgba(17, 23, 34, 0.68);
+  backdrop-filter: blur(22px) saturate(155%);
+  -webkit-backdrop-filter: blur(22px) saturate(155%);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow: var(--neu-raise-md);
+}
+
+.glass-panel-sharp {
+  background:
+    linear-gradient(150deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.018) 46%, rgba(255, 255, 255, 0.04) 100%),
+    rgba(16, 22, 33, 0.78);
+  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: var(--neu-raise-lg);
+}
+
+.glass-card-interactive {
+  position: relative;
+  overflow: hidden;
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.058) 0%, rgba(255, 255, 255, 0.014) 60%, rgba(255, 255, 255, 0.028) 100%),
+    rgba(18, 24, 36, 0.64);
+  backdrop-filter: blur(18px) saturate(148%);
+  -webkit-backdrop-filter: blur(18px) saturate(148%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: var(--neu-raise-sm);
+  transition:
+    transform 190ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 190ms ease,
+    box-shadow 210ms ease,
+    background-color 190ms ease;
+}
+
+.glass-card-interactive:hover {
+  transform: translate3d(0, -2px, 0);
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: var(--neu-raise-md);
+}
+
+.glass-card-interactive:active {
+  transform: translate3d(0, 0, 0) scale(0.98);
+  box-shadow: var(--neu-inset-sm);
+}
+
+/* Spotlight Card radial pointer light */
+.spotlight-card {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.spotlight-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: var(--spot-opacity, 0);
+  background: radial-gradient(
+    280px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+    rgba(192, 218, 255, 0.16),
+    rgba(127, 176, 238, 0.06) 42%,
+    transparent 74%
+  );
+  transition: opacity 220ms ease;
+}
+
+.spotlight-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* Neumorphic recessed wells & pill tracks */
+.neu-well {
+  background: rgba(11, 15, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: var(--neu-inset);
+}
+
+.neu-pill-track {
+  position: relative;
+  background: rgba(10, 14, 22, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.065);
+  box-shadow: var(--neu-inset-sm);
+}
+
+.neu-floating-pill {
+  position: absolute;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.05) 100%),
+    rgba(31, 41, 60, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    -2px -2px 8px rgba(255, 255, 255, 0.05),
+    4px 5px 14px rgba(2, 4, 9, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+}
+
+.neu-floating-pill-light {
+  position: absolute;
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(180deg, #f5f8fe 0%, #dbe5f3 100%);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 6px 18px -6px rgba(190, 214, 248, 0.55);
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+}
+
+.neu-icon-tile {
+  background:
+    linear-gradient(145deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.015) 100%),
+    rgba(19, 25, 38, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    -3px -3px 8px rgba(255, 255, 255, 0.036),
+    5px 5px 12px rgba(3, 5, 10, 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+/* Recessed Neumorphic Inputs */
+.glass-input {
+  background: rgba(10, 14, 22, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: var(--neu-inset);
+  color: #f2f6fc;
+  transition: border-color 160ms ease, box-shadow 180ms ease, background-color 160ms ease;
+}
+
+.glass-input:focus {
+  outline: none;
+  background: rgba(12, 17, 27, 0.86);
+  border-color: rgba(180, 208, 248, 0.42);
+  box-shadow:
+    var(--neu-inset-sm),
+    0 0 0 3px rgba(127, 176, 238, 0.18);
+}
+
+/* Animated Liquid Glass + Neumorphic Buttons */
+.glass-btn-primary {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg, #f8fbff 0%, #d8e2f0 100%);
+  color: #0b0f17;
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow:
+    -3px -3px 10px rgba(255, 255, 255, 0.06),
+    6px 8px 20px -6px rgba(0, 0, 0, 0.75),
+    0 6px 18px -8px rgba(206, 224, 250, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+  transition:
+    transform 170ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 170ms ease,
+    box-shadow 190ms ease;
+}
+
+.glass-btn-primary::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -120%;
+  width: 65%;
+  height: 100%;
+  background: linear-gradient(105deg, transparent 0%, rgba(255, 255, 255, 0.65) 50%, transparent 100%);
+  transform: skewX(-20deg);
+  pointer-events: none;
+  transition: left 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.glass-btn-primary:hover:not(:disabled) {
+  transform: translate3d(0, -1px, 0);
+  filter: brightness(1.04);
+}
+
+.glass-btn-primary:hover:not(:disabled)::after {
+  left: 155%;
+}
+
+.glass-btn-primary:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.96);
+}
+
+.glass-btn-primary:disabled {
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(242, 246, 252, 0.48);
+  border-color: rgba(255, 255, 255, 0.09);
+  box-shadow: var(--neu-inset-sm);
+  cursor: not-allowed;
+}
+
+.glass-btn-secondary {
+  position: relative;
+  overflow: hidden;
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.015) 100%),
+    rgba(20, 26, 39, 0.72);
+  color: #edf2f9;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: var(--neu-raise-sm);
+  transition:
+    transform 170ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 170ms ease,
+    border-color 170ms ease,
+    box-shadow 180ms ease;
+}
+
+.glass-btn-secondary:hover:not(:disabled) {
+  transform: translate3d(0, -1px, 0);
+  border-color: rgba(255, 255, 255, 0.22);
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.025) 100%),
+    rgba(25, 33, 49, 0.8);
+}
+
+.glass-btn-secondary:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.96);
+  box-shadow: var(--neu-inset-sm);
+}
+
+/* Soft Skeleton Loading Shimmer */
+.skeleton-bar {
+  position: relative;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.055);
+  box-shadow: var(--neu-inset-sm);
+}
+
+.skeleton-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(218, 232, 252, 0.13) 48%,
+    transparent 100%
+  );
+  animation: xzShimmer 1.35s ease-in-out infinite;
+}
+
+/* Thin crisp scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Safe area padding helper */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: max(0px, env(safe-area-inset-top));
+}
+
+/* Animations (compositor-only) */
+@keyframes xzFadeUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes xzShimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes xzOverlayIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes xzDrawerIn {
+  from {
+    opacity: 0;
+    transform: translate3d(-100%, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes xzScanSweep {
+  0% {
+    transform: translateY(0%);
+  }
+  50% {
+    transform: translateY(230px);
+  }
+  100% {
+    transform: translateY(0%);
+  }
+}
+
+.animate-xz-fade {
+  animation: xzFadeUp 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fade-up-item {
+  animation: xzFadeUp 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-xz-overlay {
+  animation: xzOverlayIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-xz-drawer {
+  animation: xzDrawerIn 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-xz-scan {
+  animation: xzScanSweep 2.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-xz-fade,
+  .fade-up-item,
+  .animate-xz-overlay,
+  .animate-xz-drawer,
+  .animate-xz-scan,
+  .skeleton-bar::after {
+    animation: none !important;
+  }
+  .neu-floating-pill,
+  .neu-floating-pill-light,
+  .glass-card-interactive,
+  .glass-btn-primary,
+  .glass-btn-secondary {
+    transition: none !important;
+  }
+}

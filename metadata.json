@@ -1,0 +1,6 @@
+{
+  "name": "XZTOOLS",
+  "description": "Suite utilitas mobile & desktop berdesain Liquid Glass tajam oleh XZURE: AI Chat layar penuh, ZXDeploy code editor, Unduh Media, Pemendek Link, Scan QR, Ambil Audio MP4, Speed Test jaringan, Kompas, Studio Stiker, dan alat produktivitas harian.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
