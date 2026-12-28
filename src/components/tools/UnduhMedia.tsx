@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Download, Film, Link2, Music2, Search } from 'lucide-react';
 import { formatDuration } from '../../utils/audioWav';
 import { detectMediaPlatform, validateHttpUrl } from '../../utils/url';
@@ -19,6 +19,140 @@ interface MediaInfoResponse {
   thumbnail: string | null;
   durationSec?: number;
   formats: FormatOption[];
+  provider?: string;
+}
+
+// Client-side cache (10 min TTL) so repeated lookups burn 0 API quota
+const CLIENT_CACHE_TTL_MS = 10 * 60 * 1000;
+
+function mapTikwmPayload(payload: {
+  code?: number;
+  msg?: string;
+  data?: {
+    title?: string;
+    cover?: string;
+    origin_cover?: string;
+    duration?: number;
+    author?: { nickname?: string; unique_id?: string };
+    hdplay?: string;
+    play?: string;
+    wmplay?: string;
+    music?: string;
+    music_info?: { title?: string };
+  };
+}): MediaInfoResponse | null {
+  if (payload.code !== 0 || !payload.data) return null;
+  const d = payload.data;
+  const formats: FormatOption[] = [];
+  if (d.hdplay || d.play) {
+    formats.push({
+      id: 'mp4-nowm-hd',
+      label: 'MP4 No Watermark HD',
+      sublabel: d.hdplay ? 'Kualitas HD tanpa watermark' : 'Kualitas standar tanpa watermark',
+      ext: 'mp4',
+      qualityTag: 'no-wm-hd',
+      url: String(d.hdplay || d.play),
+    });
+  }
+  if (d.wmplay) {
+    formats.push({
+      id: 'mp4-wm',
+      label: 'MP4 Watermark',
+      sublabel: 'Dengan watermark kreator asli',
+      ext: 'mp4',
+      qualityTag: 'watermark',
+      url: String(d.wmplay),
+    });
+  }
+  if (d.music) {
+    formats.push({
+      id: 'mp3-audio',
+      label: 'MP3 Audio',
+      sublabel: d.music_info?.title || 'Audio musik asli',
+      ext: 'mp3',
+      qualityTag: 'mp3',
+      url: String(d.music),
+    });
+  }
+  if (!formats.length) return null;
+  return {
+    platform: 'tiktok',
+    title: d.title || 'Video TikTok',
+    author: d.author?.nickname || d.author?.unique_id || 'Kreator TikTok',
+    thumbnail: d.origin_cover || d.cover || null,
+    durationSec: d.duration || 0,
+    formats,
+    provider: 'tikwm (langsung)',
+  };
+}
+
+async function tryClientTikTokFallback(targetUrl: string): Promise<MediaInfoResponse | null> {
+  // Runs directly from the user's browser IP so shared cloud-IP rate limits (10000/day) are bypassed cleanly
+  try {
+    const resp = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(targetUrl)}&hd=1`);
+    if (resp.ok) {
+      const json = (await resp.json()) as Parameters<typeof mapTikwmPayload>[0];
+      const mapped = mapTikwmPayload(json);
+      if (mapped) return mapped;
+    }
+  } catch {
+    // Try secondary provider below
+  }
+  try {
+    const resp = await fetch(`https://api.tiklydown.eu.org/api/download?url=${encodeURIComponent(targetUrl)}`);
+    if (resp.ok) {
+      const json = (await resp.json()) as {
+        title?: string;
+        author?: { name?: string; unique_id?: string };
+        video?: { noWatermark?: string; watermark?: string; cover?: string };
+        music?: { play_url?: string; title?: string };
+      };
+      const formats: FormatOption[] = [];
+      if (json.video?.noWatermark) {
+        formats.push({
+          id: 'mp4-nowm-hd',
+          label: 'MP4 No Watermark HD',
+          sublabel: 'Kualitas tanpa watermark (tiklydown)',
+          ext: 'mp4',
+          qualityTag: 'no-wm-hd',
+          url: json.video.noWatermark,
+        });
+      }
+      if (json.video?.watermark) {
+        formats.push({
+          id: 'mp4-wm',
+          label: 'MP4 Watermark',
+          sublabel: 'Termasuk watermark kreator',
+          ext: 'mp4',
+          qualityTag: 'watermark',
+          url: json.video.watermark,
+        });
+      }
+      if (json.music?.play_url) {
+        formats.push({
+          id: 'mp3-audio',
+          label: 'MP3 Audio',
+          sublabel: json.music.title || 'Audio musik asli',
+          ext: 'mp3',
+          qualityTag: 'mp3',
+          url: json.music.play_url,
+        });
+      }
+      if (formats.length) {
+        return {
+          platform: 'tiktok',
+          title: json.title || 'Video TikTok',
+          author: json.author?.name || json.author?.unique_id || 'Kreator TikTok',
+          thumbnail: json.video?.cover || null,
+          formats,
+          provider: 'tiklydown (langsung)',
+        };
+      }
+    }
+  } catch {
+    // Return null cleanly
+  }
+  return null;
 }
 
 export function UnduhMedia() {
@@ -27,6 +161,7 @@ export function UnduhMedia() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<MediaInfoResponse | null>(null);
   const [selectedId, setSelectedId] = useState<string>('mp4-nowm-hd');
+  const cacheRef = useRef(new Map<string, { ts: number; data: MediaInfoResponse }>());
 
   const handleFetch = async () => {
     const trimmed = url.trim();
@@ -34,136 +169,81 @@ export function UnduhMedia() {
       setError('Tempel tautan video/media terlebih dahulu.');
       return;
     }
+    const valid = validateHttpUrl(trimmed);
+    if (!valid) {
+      setError('Masukkan URL http:// atau https:// yang valid.');
+      return;
+    }
+    const normalized = valid.toString();
+
+    // Serve from client cache when fresh (saves free API quota)
+    const cached = cacheRef.current.get(normalized);
+    if (cached && Date.now() - cached.ts < CLIENT_CACHE_TTL_MS) {
+      setError(null);
+      setInfo(cached.data);
+      setSelectedId(cached.data.formats[0]?.id || 'mp4-nowm-hd');
+      return;
+    }
+
     setLoading(true);
     setError(null);
     setInfo(null);
     try {
-      const isStandalone = typeof window !== 'undefined' && window.location.protocol === 'file:';
-      if (isStandalone) {
-        const valid = validateHttpUrl(trimmed);
-        if (!valid) {
-          setError('URL tidak valid.');
-          return;
-        }
-        const platform = detectMediaPlatform(valid.toString());
-        if (platform === 'direct') {
-          const isAudio = /\.(mp3|wav|m4a|ogg)(\?|$)/i.test(valid.pathname);
-          setInfo({
-            platform: 'direct',
-            title: decodeURIComponent(valid.pathname.split('/').pop() || 'Media Langsung'),
-            author: valid.hostname,
-            thumbnail: null,
-            formats: [
-              {
-                id: 'direct-main',
-                label: isAudio ? 'MP3 / Audio Langsung' : 'MP4 / Video Langsung',
-                sublabel: 'Tautan langsung sumber',
-                ext: isAudio ? 'mp3' : 'mp4',
-                qualityTag: isAudio ? 'mp3' : 'direct',
-                url: valid.toString(),
-              },
-            ],
-          });
-          setSelectedId('direct-main');
-          return;
-        }
-        if (platform === 'tiktok') {
-          const resp = await fetch(
-            `https://www.tikwm.com/api/?url=${encodeURIComponent(valid.toString())}&hd=1`
-          );
-          const payload = (await resp.json()) as {
-            code?: number;
-            data?: {
-              title?: string;
-              cover?: string;
-              duration?: number;
-              author?: { nickname?: string };
-              hdplay?: string;
-              play?: string;
-              wmplay?: string;
-              music?: string;
-            };
-          };
-          if (payload.code === 0 && payload.data) {
-            const d = payload.data;
-            const fmts: FormatOption[] = [];
-            if (d.hdplay || d.play) {
-              fmts.push({
-                id: 'mp4-nowm-hd',
-                label: 'MP4 No Watermark HD',
-                sublabel: 'Kualitas tinggi tanpa watermark',
-                ext: 'mp4',
-                qualityTag: 'no-wm-hd',
-                url: String(d.hdplay || d.play),
-              });
-            }
-            if (d.wmplay) {
-              fmts.push({
-                id: 'mp4-wm',
-                label: 'MP4 Watermark',
-                sublabel: 'Dengan watermark kreator',
-                ext: 'mp4',
-                qualityTag: 'watermark',
-                url: String(d.wmplay),
-              });
-            }
-            if (d.music) {
-              fmts.push({
-                id: 'mp3-audio',
-                label: 'MP3 Audio',
-                sublabel: 'Audio musik asli',
-                ext: 'mp3',
-                qualityTag: 'mp3',
-                url: String(d.music),
-              });
-            }
-            setInfo({
-              platform: 'tiktok',
-              title: d.title || 'Video TikTok',
-              author: d.author?.nickname || 'Kreator TikTok',
-              thumbnail: d.cover || null,
-              durationSec: d.duration || 0,
-              formats: fmts,
-            });
-            setSelectedId(fmts[0]?.id || 'mp4-nowm-hd');
-            return;
-          }
-        }
-        setError(
-          'Mode 1 file HTML langsung mendukung tautan TikTok publik atau URL .mp4/.mp3 langsung. Platform lain membutuhkan proxy server XZTOOLS karena pembatasan CORS browser.'
-        );
-        return;
-      }
-
       const resp = await fetch('/api/media/info', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: trimmed }),
+        body: JSON.stringify({ url: normalized }),
       });
-      const data = (await resp.json().catch(() => ({}))) as MediaInfoResponse & { error?: string };
-      if (!resp.ok) {
-        setError(data.error || 'Gagal membaca tautan media.');
+      const data = (await resp.json().catch(() => ({}))) as MediaInfoResponse & {
+        error?: string;
+        retryClient?: boolean;
+      };
+
+      if (resp.ok && data.formats?.length) {
+        cacheRef.current.set(normalized, { ts: Date.now(), data });
+        setInfo(data);
+        setSelectedId(data.formats[0].id);
         return;
       }
-      setInfo(data);
-      if (data.formats?.length) {
-        setSelectedId(data.formats[0].id);
+
+      // If shared server/Worker IP hit public free-API limit (10000 req/day), retry directly from user's own IP!
+      const platform = detectMediaPlatform(normalized);
+      if (platform === 'tiktok') {
+        const directRes = await tryClientTikTokFallback(normalized);
+        if (directRes) {
+          cacheRef.current.set(normalized, { ts: Date.now(), data: directRes });
+          setInfo(directRes);
+          setSelectedId(directRes.formats[0].id);
+          return;
+        }
       }
+
+      setError(
+        data.error ||
+          'Gagal membaca tautan media. Semua provider gratis sedang membatasi permintaan sementara — coba beberapa menit lagi.'
+      );
     } catch {
-      setError('Tidak dapat terhubung ke layanan media (atau diblokir CORS pada file lokal).');
+      const platform = detectMediaPlatform(normalized);
+      if (platform === 'tiktok') {
+        const directRes = await tryClientTikTokFallback(normalized);
+        if (directRes) {
+          cacheRef.current.set(normalized, { ts: Date.now(), data: directRes });
+          setInfo(directRes);
+          setSelectedId(directRes.formats[0].id);
+          return;
+        }
+      }
+      setError('Tidak dapat terhubung ke layanan media saat ini.');
     } finally {
       setLoading(false);
     }
   };
 
   const selectedFormat = info?.formats.find((f) => f.id === selectedId) || info?.formats[0];
-  const isStandaloneFile = typeof window !== 'undefined' && window.location.protocol === 'file:';
   const downloadHref = selectedFormat
-    ? isStandaloneFile
-      ? selectedFormat.url
-      : `/api/media/download?url=${encodeURIComponent(selectedFormat.url)}&name=${encodeURIComponent(
-          `xztools-${info?.platform || 'media'}.${selectedFormat.ext}`
-        )}`
+    ? `/api/media/download?url=${encodeURIComponent(selectedFormat.url)}&name=${encodeURIComponent(
+        `xztools-${info?.platform || 'media'}.${selectedFormat.ext}`
+      )}`
     : '#';
 
   return (
@@ -199,15 +279,14 @@ export function UnduhMedia() {
         </div>
       </div>
 
-      {/* Format Preset Reference */}
       {!info && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           {[
-            { label: 'MP4 No Watermark HD', desc: 'Kualitas jernih tanpa watermark' },
+            { label: 'MP4 No Watermark HD', desc: 'Multi-provider failover otomatis' },
             { label: 'MP4 Watermark', desc: 'Format asli dengan watermark' },
             { label: 'MP3 Audio', desc: 'Ambil suara/lagu dari video' },
           ].map((preset) => (
-            <div key={preset.label} className="rounded-xl bg-white/[0.03] border border-white/10 p-3.5">
+            <div key={preset.label} className="rounded-xl neu-well p-3.5">
               <div className="text-xs font-semibold text-white">{preset.label}</div>
               <div className="text-[11px] text-[#7f8ba0] mt-1">{preset.desc}</div>
             </div>
@@ -232,9 +311,10 @@ export function UnduhMedia() {
               />
             )}
             <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-mono uppercase tracking-wider text-[#7aa7e0]">
+              <div className="text-[11px] font-mono uppercase tracking-wider text-[#7fb0ee]">
                 {info.platform}
                 {info.durationSec ? ` · ${formatDuration(info.durationSec)}` : ''}
+                {info.provider ? ` · ${info.provider}` : ''}
               </div>
               <h3 className="mt-1 text-sm font-semibold text-white line-clamp-2">{info.title}</h3>
               <p className="text-xs text-[#9aa4b4] mt-1 truncate">{info.author}</p>
@@ -261,7 +341,7 @@ export function UnduhMedia() {
                       {fmt.ext === 'mp3' ? (
                         <Music2 className="w-4 h-4 shrink-0 text-[#49c496]" />
                       ) : (
-                        <Film className="w-4 h-4 shrink-0 text-[#7aa7e0]" />
+                        <Film className="w-4 h-4 shrink-0 text-[#7fb0ee]" />
                       )}
                       <div className="min-w-0">
                         <div className="text-sm font-medium truncate">{fmt.label}</div>

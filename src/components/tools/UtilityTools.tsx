@@ -955,23 +955,6 @@ export function SettingsTool({ onResetAll }: { onResetAll: () => void }) {
         </p>
       </div>
 
-      {typeof window !== 'undefined' && window.location.protocol !== 'file:' && (
-        <div className="rounded-2xl glass-panel p-5 space-y-3">
-          <div className="font-display font-semibold text-sm text-white">Ekspor 1 File HTML Utuh</div>
-          <p className="text-xs leading-relaxed text-[#9aa4b4]">
-            Unduh seluruh antarmuka dan alat client-side XZTOOLS dalam satu file HTML mandiri (bisa dibuka langsung di HP/PC). Untuk AI Chat pada mode file lokal, pilih OpenRouter/Groq/OpenAI di menu titik 3 kiri atas.
-          </p>
-          <a
-            href="/api/download-html"
-            download="XZTOOLS_STANDALONE.html"
-            className="w-full min-h-[46px] rounded-xl glass-btn-primary text-sm font-semibold flex items-center justify-center gap-2"
-          >
-            <Download className="w-4 h-4" />
-            <span>Unduh XZTOOLS_STANDALONE.html</span>
-          </a>
-        </div>
-      )}
-
       {!confirming ? (
         <button
           type="button"

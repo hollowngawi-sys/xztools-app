@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react';
 import {
   ChevronRight,
   Cpu,
-  Download,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
+  Loader2,
   Monitor,
+  RefreshCw,
   Smartphone,
   Sparkles,
   X,
@@ -47,6 +48,9 @@ export function Drawer({
     })
   );
   const [showKey, setShowKey] = useState(false);
+  const [liveGeminiModels, setLiveGeminiModels] = useState<Array<{ id: string; label: string }>>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelFetchNote, setModelFetchNote] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -75,7 +79,18 @@ export function Drawer({
 
   if (!open) return null;
 
-  const selectedModel = AI_MODELS.find((m) => m.id === aiConfig.modelId) || AI_MODELS[0];
+  const selectedModel =
+    AI_MODELS.find((m) => m.id === aiConfig.modelId) ||
+    (liveGeminiModels.some((m) => m.id === aiConfig.modelId)
+      ? {
+          id: aiConfig.modelId,
+          label: liveGeminiModels.find((m) => m.id === aiConfig.modelId)?.label || aiConfig.modelId,
+          provider: 'gemini' as AiProvider,
+          providerLabel: 'Gemini API',
+          requiresUserKey: true,
+          description: 'Model live terdeteksi langsung dari API key Google AI Studio Anda.',
+        }
+      : AI_MODELS[0]);
   const externalProvider = selectedModel.provider;
   const activeExternalKey = aiConfig.externalKeys[externalProvider] || '';
 
@@ -84,6 +99,7 @@ export function Drawer({
   };
 
   const handleKeyChange = (provider: AiProvider, value: string) => {
+    setModelFetchNote(null);
     onUpdateAiConfig({
       ...aiConfig,
       externalKeys: {
@@ -91,6 +107,41 @@ export function Drawer({
         [provider]: value,
       },
     });
+  };
+
+  const handleFetchLiveGeminiModels = async () => {
+    const key = (aiConfig.externalKeys.gemini || '').trim();
+    if (!key) {
+      setModelFetchNote('Isi API key Gemini terlebih dahulu untuk memuat model aktif.');
+      return;
+    }
+    setLoadingModels(true);
+    setModelFetchNote(null);
+    try {
+      const resp = await fetch('/api/gemini/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionApiKey: key }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        models?: Array<{ id: string; label: string }>;
+        recommended?: string | null;
+        error?: string;
+      };
+      if (!resp.ok || !json.models?.length) {
+        setModelFetchNote(json.error || 'Tidak ada model Gemini aktif yang dapat dimuat.');
+        return;
+      }
+      setLiveGeminiModels(json.models);
+      if (json.recommended) {
+        onUpdateAiConfig({ ...aiConfig, modelId: json.recommended });
+      }
+      setModelFetchNote(`Ditemukan ${json.models.length} model aktif dari key Anda.`);
+    } catch {
+      setModelFetchNote('Gagal menghubungi server untuk memeriksa model Gemini.');
+    } finally {
+      setLoadingModels(false);
+    }
   };
 
   return (
@@ -211,12 +262,39 @@ export function Drawer({
                         {m.label} ({m.providerLabel})
                       </option>
                     ))}
+                    {liveGeminiModels
+                      .filter((lm) => !AI_MODELS.some((m) => m.id === lm.id))
+                      .map((lm) => (
+                        <option key={lm.id} value={lm.id} className="bg-[#0b0f17] text-white">
+                          {lm.label} (Live Key)
+                        </option>
+                      ))}
                   </select>
                   <ChevronRight className="w-4 h-4 text-[#9aa4b4] rotate-90 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
                 </div>
                 <p className="text-[11px] leading-relaxed text-[#9aa4b4]">
                   {selectedModel.description}
                 </p>
+                {externalProvider === 'gemini' && (
+                  <div className="pt-1 flex flex-col gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleFetchLiveGeminiModels()}
+                      disabled={loadingModels}
+                      className="w-full min-h-[34px] px-3 rounded-xl glass-btn-secondary text-[11px] font-medium flex items-center justify-center gap-1.5"
+                    >
+                      {loadingModels ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#7fb0ee]" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5 text-[#7fb0ee]" />
+                      )}
+                      <span>Deteksi Model Aktif dari API Key</span>
+                    </button>
+                    {modelFetchNote && (
+                      <p className="text-[11px] font-mono text-[#7fb0ee]">{modelFetchNote}</p>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5 pt-2 border-t border-white/10">
@@ -264,8 +342,9 @@ export function Drawer({
               {(
                 [
                   { id: 'aichat', label: 'AI Chat Layar Penuh' },
+                  { id: 'stream', label: 'Stream YouTube' },
+                  { id: 'poster', label: 'Buat Poster HD' },
                   { id: 'zxdeploy', label: 'ZXDeploy Code Studio' },
-                  { id: 'stiker', label: 'Studio Stiker' },
                   { id: 'profile', label: 'Profil Lokal' },
                   { id: 'settings', label: 'Pengaturan Data' },
                 ] as Array<{ id: ToolId; label: string }>
@@ -289,17 +368,6 @@ export function Drawer({
 
         {/* Footer Links */}
         <div className="px-5 py-4 border-t border-white/10 space-y-2">
-          {typeof window !== 'undefined' && window.location.protocol !== 'file:' && (
-            <a
-              href="/api/download-html"
-              download="XZTOOLS_STANDALONE.html"
-              data-testid="drawer-download-html"
-              className="w-full min-h-[44px] px-4 rounded-xl glass-btn-primary flex items-center justify-between text-xs font-semibold"
-            >
-              <span>Unduh 1 File HTML Utuh</span>
-              <Download className="w-3.5 h-3.5" />
-            </a>
-          )}
           <a
             href={WHATSAPP_CHANNEL_URL}
             target="_blank"

@@ -20,9 +20,25 @@ export type ToolId =
   | 'suara'
   | 'quran'
   | 'profile'
-  | 'settings';
+  | 'settings'
+  | 'cekdomain'
+  | 'cuaca'
+  | 'cekip'
+  | 'inspectweb'
+  | 'poster'
+  | 'stream'
+  | 'jsonformatter'
+  | 'base64hash'
+  | 'kalkulator'
+  | 'passgen'
+  | 'removebg'
+  | 'wadirect'
+  | 'wheel'
+  | 'sec-headers'
+  | 'sslcheck'
+  | 'fake-wa';
 
-export type NavTab = 'home' | 'explore' | 'tools';
+export type NavTab = 'home' | 'tools';
 
 export type ToolCategory = 'utama' | 'media' | 'jaringan' | 'keamanan' | 'keuangan' | 'developer' | 'harian';
 
@@ -226,6 +242,137 @@ export const TOOL_CATALOG: ToolDefinition[] = [
     category: 'harian',
     keywords: ['pengaturan', 'settings', 'reset', 'cache', 'data'],
   },
+  {
+    id: 'cekdomain',
+    order: 23,
+    title: 'Cek Domain',
+    subtitle: 'Cek WHOIS/RDAP, registrar, masa aktif, nameserver & DNS gratis',
+    category: 'jaringan',
+    featured: true,
+    keywords: ['domain', 'whois', 'rdap', 'dns', 'nameserver', 'registrar', 'mx', 'txt'],
+  },
+  {
+    id: 'cuaca',
+    order: 24,
+    title: 'Cuaca',
+    subtitle: 'Prakiraan cuaca live per jam & 7 hari (Open-Meteo gratis)',
+    category: 'harian',
+    featured: true,
+    keywords: ['cuaca', 'weather', 'suhu', 'hujan', 'angin', 'kota', 'gps'],
+  },
+  {
+    id: 'cekip',
+    order: 25,
+    title: 'Cek IP',
+    subtitle: 'Lihat IP publik sendiri, lokasi, ISP, ASN, atau cek IP lain',
+    category: 'jaringan',
+    keywords: ['ip', 'ipv4', 'ipv6', 'isp', 'asn', 'lokasi', 'alamat ip'],
+  },
+  {
+    id: 'inspectweb',
+    order: 26,
+    title: 'Inspect Code Web',
+    subtitle: 'Lihat kode HTML, header HTTP, meta tag, & cek keamanan web',
+    category: 'developer',
+    keywords: ['inspect', 'html', 'source', 'web', 'header', 'seo', 'meta', 'keamanan'],
+  },
+  {
+    id: 'poster',
+    order: 27,
+    title: 'Buat Poster',
+    subtitle: 'Studio desain poster HD, template siap pakai, foto latar, QR, & ekspor PNG',
+    category: 'media',
+    keywords: ['poster', 'desain', 'banner', 'flyer', 'promo', 'event', 'story', 'thumbnail', 'png'],
+  },
+  {
+    id: 'stream',
+    order: 28,
+    title: 'Stream',
+    subtitle: 'Nonton & cari video YouTube langsung tanpa iklan pop-up tambahan',
+    category: 'media',
+    fullScreen: true,
+    keywords: ['stream', 'youtube', 'video', 'nonton', 'musik', 'live', 'cari', 'play'],
+  },
+  {
+    id: 'jsonformatter',
+    order: 29,
+    title: 'JSON Formatter',
+    subtitle: 'Rapikan kode JSON berantakan, urutkan key, & cek syntax error',
+    category: 'developer',
+    keywords: ['json', 'formatter', 'validator', 'beautify', 'minify', 'syntax'],
+  },
+  {
+    id: 'base64hash',
+    order: 30,
+    title: 'Base64 & Hash',
+    subtitle: 'Konversi teks/gambar ke Base64 & buat hash MD5, SHA-256, SHA-512',
+    category: 'developer',
+    keywords: ['base64', 'hash', 'md5', 'sha256', 'sha512', 'gambar', 'encode'],
+  },
+  {
+    id: 'kalkulator',
+    order: 31,
+    title: 'Kalkulator',
+    subtitle: 'Kalkulator standar & ilmiah lengkap dengan memori & riwayat',
+    category: 'harian',
+    keywords: ['kalkulator', 'hitung', 'math', 'ilmiah', 'scientific', 'sin', 'cos'],
+  },
+  {
+    id: 'passgen',
+    order: 32,
+    title: 'Password Kuat',
+    subtitle: 'Generator kata sandi acak kriptografis + indikator kekuatan',
+    category: 'keamanan',
+    keywords: ['password', 'sandi', 'generator', 'kuat', 'aman', 'passphrase'],
+  },
+  {
+    id: 'removebg',
+    order: 33,
+    title: 'Hapus Latar',
+    subtitle: 'Hapus background foto langsung di browser & ekspor PNG transparan',
+    category: 'media',
+    keywords: ['remove', 'background', 'bg', 'hapus', 'latar', 'transparan', 'png'],
+  },
+  {
+    id: 'wadirect',
+    order: 34,
+    title: 'WA Direct Chat',
+    subtitle: 'Kirim pesan WhatsApp (wa.me) tanpa simpan nomor ke kontak',
+    category: 'harian',
+    keywords: ['wa', 'whatsapp', 'direct', 'chat', 'kirim', 'tanpa simpan', 'nomor'],
+  },
+  {
+    id: 'wheel',
+    order: 35,
+    title: 'Wheel of Names',
+    subtitle: 'Roda undian acak untuk arisan, giveaway, & bagi kelompok',
+    category: 'harian',
+    keywords: ['wheel', 'roda', 'undian', 'acak', 'arisan', 'giveaway', 'kelompok'],
+  },
+  {
+    id: 'sec-headers',
+    order: 36,
+    title: 'Security Headers',
+    subtitle: 'Cek CSP, HSTS, X-Frame-Options, & nilai skor keamanan website',
+    category: 'keamanan',
+    keywords: ['http', 'security', 'header', 'csp', 'hsts', 'xss', 'clickjacking'],
+  },
+  {
+    id: 'sslcheck',
+    order: 37,
+    title: 'Cek SSL / TLS',
+    subtitle: 'Periksa masa aktif sertifikat HTTPS, penerbit, & protokol TLS',
+    category: 'keamanan',
+    keywords: ['ssl', 'tls', 'https', 'sertifikat', 'certificate', 'expiry', 'domain'],
+  },
+  {
+    id: 'fake-wa',
+    order: 38,
+    title: 'Fake Chat WA',
+    subtitle: 'Buat mockup chat WhatsApp, reaksi emoji, menu konteks, & PNG HD',
+    category: 'media',
+    keywords: ['fake', 'wa', 'whatsapp', 'chat', 'mockup', 'prank', 'stiker', 'png'],
+  },
 ];
 
 export type AiProvider = 'gemini' | 'openrouter' | 'groq' | 'openai';
@@ -241,20 +388,28 @@ export interface AiModelOption {
 
 export const AI_MODELS: AiModelOption[] = [
   {
-    id: 'gemini-2.5-flash',
-    label: 'Gemini 2.5 Flash',
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash-Lite',
     provider: 'gemini',
     providerLabel: 'Gemini API',
     requiresUserKey: true,
-    description: 'Model standar Google AI via API key sesi Anda.',
+    description: 'Model terbaru cepat & hemat pengganti resmi Gemini 2.5 Flash (via API key sesi Anda).',
   },
   {
-    id: 'gemini-2.0-flash',
-    label: 'Gemini 2.0 Flash',
+    id: 'gemini-3.5-flash',
+    label: 'Gemini 3.5 Flash',
     provider: 'gemini',
     providerLabel: 'Gemini API',
     requiresUserKey: true,
-    description: 'Model cepat standar Google AI via API key sesi Anda.',
+    description: 'Model serba guna terbaru Google AI via API key sesi Anda.',
+  },
+  {
+    id: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Hydrogen',
+    provider: 'gemini',
+    providerLabel: 'Gemini API',
+    requiresUserKey: true,
+    description: 'Model Gemini 4 generasi terbaru untuk penalaran cepat via API key sesi Anda.',
   },
   {
     id: 'llama-3.3-70b-versatile',

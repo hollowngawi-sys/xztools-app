@@ -1,16 +1,20 @@
 import { useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Gauge, Play, Square, Wifi } from 'lucide-react';
+import { computePingStats, computeThroughputMbps, pickAdaptiveScale } from '../../utils/speedtest';
 
 type Phase = 'idle' | 'ping' | 'download' | 'upload' | 'done';
+type EngineMode = 'auto' | 'server';
 
 export function SpeedTest() {
-  const [payloadMb, setPayloadMb] = useState<2 | 6 | 12>(6);
+  const [payloadMb, setPayloadMb] = useState<4 | 12 | 24>(12);
+  const [engine, setEngine] = useState<EngineMode>('auto');
   const [phase, setPhase] = useState<Phase>('idle');
   const [pingMs, setPingMs] = useState<number | null>(null);
   const [jitterMs, setJitterMs] = useState<number | null>(null);
   const [downMbps, setDownMbps] = useState<number | null>(null);
   const [upMbps, setUpMbps] = useState<number | null>(null);
   const [liveMbps, setLiveMbps] = useState(0);
+  const [usedLabel, setUsedLabel] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -21,6 +25,19 @@ export function SpeedTest() {
     setPhase('idle');
     setLiveMbps(0);
   };
+
+  const buildEndpoints = (useEdge: boolean) => ({
+    label: useEdge ? 'Cloudflare Edge CDN' : 'Server XZTOOLS',
+    ping: (i: number) =>
+      useEdge
+        ? `https://speed.cloudflare.com/__down?bytes=0&t=${Date.now()}-${i}`
+        : `/api/speed/ping?t=${Date.now()}-${i}`,
+    down: (bytes: number, s: number) =>
+      useEdge
+        ? `https://speed.cloudflare.com/__down?bytes=${bytes}&t=${Date.now()}-${s}`
+        : `/api/speed/down?bytes=${bytes}&t=${Date.now()}-${s}`,
+    up: useEdge ? 'https://speed.cloudflare.com/__up' : '/api/speed/up',
+  });
 
   const runTest = async () => {
     abortRef.current?.abort();
@@ -34,24 +51,33 @@ export function SpeedTest() {
     setUpMbps(null);
     setLiveMbps(0);
 
-    try {
-      const isStandalone = typeof window !== 'undefined' && window.location.protocol === 'file:';
-      const pingUrl = (i: number) =>
-        isStandalone
-          ? `https://speed.cloudflare.com/__down?bytes=0&t=${Date.now()}-${i}`
-          : `/api/speed/ping?t=${Date.now()}-${i}`;
-      const downUrl = (bytes: number) =>
-        isStandalone
-          ? `https://speed.cloudflare.com/__down?bytes=${bytes}&t=${Date.now()}`
-          : `/api/speed/down?bytes=${bytes}&t=${Date.now()}`;
-      const upUrl = isStandalone ? 'https://speed.cloudflare.com/__up' : '/api/speed/up';
+    let endpoints = buildEndpoints(engine === 'auto');
 
-      // 1. Ping & Jitter (5 samples)
+    try {
       setPhase('ping');
+
+      // Test reachability for Cloudflare Edge; fallback automatically to local/worker server
+      if (engine === 'auto') {
+        try {
+          const probe = await fetch(endpoints.ping(0), {
+            cache: 'no-store',
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3500)]),
+          });
+          if (!probe.ok) throw new Error('edge unavailable');
+          await probe.arrayBuffer();
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          endpoints = buildEndpoints(false);
+        }
+      }
+
+      setUsedLabel(endpoints.label);
+
+      // 1. Accurate Ping & Jitter (8 samples, first cold handshake discarded inside computePingStats)
       const samples: number[] = [];
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < 8; i++) {
         const t0 = performance.now();
-        const resp = await fetch(pingUrl(i), {
+        const resp = await fetch(endpoints.ping(i + 1), {
           cache: 'no-store',
           signal: controller.signal,
         });
@@ -59,57 +85,83 @@ export function SpeedTest() {
         await resp.arrayBuffer();
         samples.push(performance.now() - t0);
       }
-      const avgPing = samples.reduce((a, b) => a + b, 0) / samples.length;
-      const diffs = samples.slice(1).map((val, idx) => Math.abs(val - samples[idx]));
-      const jitter = diffs.length ? diffs.reduce((a, b) => a + b, 0) / diffs.length : 0;
-      setPingMs(avgPing);
-      setJitterMs(jitter);
+      const stats = computePingStats(samples);
+      setPingMs(stats.medianMs);
+      setJitterMs(stats.jitterMs);
 
-      // 2. Download Speed (stream chunks from server or Cloudflare CDN)
+      // 2. Parallel Multi-Stream Download (3 concurrent streams, discard first 300ms slow-start warm-up)
       setPhase('download');
-      const totalDownBytes = payloadMb * 1024 * 1024;
+      const streams = 3;
+      const bytesPerStream = Math.round((payloadMb * 1024 * 1024) / streams);
+      const warmUpMs = 300;
       const downStart = performance.now();
-      const downResp = await fetch(downUrl(totalDownBytes), {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      if (!downResp.ok || !downResp.body) throw new Error('Uji unduh gagal dijalankan.');
-      const reader = downResp.body.getReader();
-      let received = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        received += value.byteLength;
-        const elapsedSec = Math.max(0.05, (performance.now() - downStart) / 1000);
-        const speed = (received * 8) / elapsedSec / 1_000_000;
-        setLiveMbps(speed);
-      }
-      const finalDownSec = Math.max(0.05, (performance.now() - downStart) / 1000);
-      const finalDownMbps = (received * 8) / finalDownSec / 1_000_000;
-      setDownMbps(finalDownMbps);
+      let totalReceived = 0;
+      let warmReceived = 0;
+      let warmStart: number | null = null;
 
-      // 3. Upload Speed (send real random bytes)
+      await Promise.all(
+        Array.from({ length: streams }, async (_, idx) => {
+          const resp = await fetch(endpoints.down(bytesPerStream, idx), {
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+          if (!resp.ok || !resp.body) throw new Error('Uji unduh gagal dijalankan.');
+          const reader = resp.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const now = performance.now();
+            totalReceived += value.byteLength;
+            if (now - downStart >= warmUpMs) {
+              if (warmStart === null) warmStart = now;
+              warmReceived += value.byteLength;
+              const speed = computeThroughputMbps(warmReceived, Math.max(40, now - warmStart));
+              setLiveMbps(speed);
+            } else {
+              const speed = computeThroughputMbps(totalReceived, Math.max(40, now - downStart));
+              setLiveMbps(speed);
+            }
+          }
+        })
+      );
+
+      const finalDown =
+        warmStart !== null && warmReceived > 0
+          ? computeThroughputMbps(warmReceived, Math.max(40, performance.now() - warmStart))
+          : computeThroughputMbps(totalReceived, Math.max(40, performance.now() - downStart));
+      setDownMbps(finalDown);
+      setLiveMbps(finalDown);
+
+      // 3. Parallel Multi-Stream Upload (2 concurrent streams)
       setPhase('upload');
       setLiveMbps(0);
-      const upBytes = Math.min(payloadMb, 6) * 512 * 1024; // up to 3 MB
-      const payload = new Uint8Array(upBytes);
-      for (let offset = 0; offset < payload.length; offset += 65536) {
-        const chunk = payload.subarray(offset, Math.min(offset + 65536, payload.length));
-        crypto.getRandomValues(chunk);
+      const upStreams = 2;
+      const upBytesPerStream = Math.min(4, Math.max(2, Math.round(payloadMb / 4))) * 1024 * 1024;
+      const upPayload = new Uint8Array(upBytesPerStream);
+      for (let off = 0; off < upPayload.length; off += 65536) {
+        crypto.getRandomValues(upPayload.subarray(off, Math.min(off + 65536, upPayload.length)));
       }
       const upStart = performance.now();
-      const upResp = await fetch(upUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: payload,
-        signal: controller.signal,
-      });
-      if (!upResp.ok) throw new Error('Uji unggah gagal dijalankan.');
-      await upResp.arrayBuffer();
-      const upSec = Math.max(0.05, (performance.now() - upStart) / 1000);
-      const finalUpMbps = (upBytes * 8) / upSec / 1_000_000;
-      setUpMbps(finalUpMbps);
-      setLiveMbps(finalUpMbps);
+      let totalUploaded = 0;
+
+      await Promise.all(
+        Array.from({ length: upStreams }, async () => {
+          const resp = await fetch(endpoints.up, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: upPayload,
+            signal: controller.signal,
+          });
+          if (!resp.ok) throw new Error('Uji unggah gagal dijalankan.');
+          await resp.arrayBuffer();
+          totalUploaded += upBytesPerStream;
+          setLiveMbps(computeThroughputMbps(totalUploaded, Math.max(40, performance.now() - upStart)));
+        })
+      );
+
+      const finalUp = computeThroughputMbps(totalUploaded, Math.max(40, performance.now() - upStart));
+      setUpMbps(finalUp);
+      setLiveMbps(finalUp);
       setPhase('done');
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -123,7 +175,7 @@ export function SpeedTest() {
     : phase === 'done'
       ? downMbps || 0
       : 0;
-  const maxScale = 200;
+  const maxScale = pickAdaptiveScale(Math.max(displayMbps, downMbps || 0, upMbps || 0));
   const ratio = Math.min(1, displayMbps / maxScale);
   const arcLen = 220;
   const dashOffset = arcLen - arcLen * ratio;
@@ -135,17 +187,41 @@ export function SpeedTest() {
 
   return (
     <div className="space-y-5" data-testid="speedtest-view">
-      <div className="flex items-center justify-between text-xs text-[#9aa4b4] rounded-xl bg-white/[0.03] border border-white/10 px-4 py-3">
-        <span className="flex items-center gap-2">
-          <Wifi className="w-4 h-4 text-[#7aa7e0]" />
-          Uji Jaringan / Wi-Fi Langsung
+      <div className="flex items-center justify-between text-xs text-[#9aa4b4] rounded-xl neu-well px-4 py-3">
+        <span className="flex items-center gap-2 truncate">
+          <Wifi className="w-4 h-4 text-[#7fb0ee] shrink-0" />
+          <span className="truncate">{usedLabel || 'Multi-Stream · Warm-Up Trimmed'}</span>
         </span>
-        <span className="font-mono uppercase text-white">
-          {conn?.type || conn?.effectiveType || 'Koneksi Aktif'}
+        <span className="font-mono uppercase text-white shrink-0 ml-2">
+          {conn?.type || conn?.effectiveType || 'Aktif'}
         </span>
       </div>
 
-      {/* Sharp SVG Gauge */}
+      {/* Mode Switch */}
+      <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl neu-pill-track text-xs">
+        <button
+          type="button"
+          disabled={running}
+          onClick={() => setEngine('auto')}
+          className={`min-h-[38px] rounded-lg font-semibold transition-colors ${
+            engine === 'auto' ? 'bg-[#f1f5fb] text-[#0b0f17]' : 'text-[#9aa7bc] hover:text-white'
+          }`}
+        >
+          Auto (Cloudflare Edge)
+        </button>
+        <button
+          type="button"
+          disabled={running}
+          onClick={() => setEngine('server')}
+          className={`min-h-[38px] rounded-lg font-semibold transition-colors ${
+            engine === 'server' ? 'bg-[#f1f5fb] text-[#0b0f17]' : 'text-[#9aa7bc] hover:text-white'
+          }`}
+        >
+          Server XZTOOLS
+        </button>
+      </div>
+
+      {/* Sharp Adaptive SVG Gauge */}
       <div className="rounded-3xl glass-panel p-6 flex flex-col items-center">
         <div className="relative w-64 h-40">
           <svg viewBox="0 0 220 130" className="w-full h-full overflow-visible">
@@ -176,19 +252,19 @@ export function SpeedTest() {
             </div>
             <div className="text-[11px] font-mono uppercase tracking-[0.14em] text-[#9aa4b4] mt-1">
               {phase === 'ping'
-                ? 'Mengukur Ping...'
+                ? 'Mengukur Ping (8×)...'
                 : phase === 'download'
-                  ? 'Download · Mbps'
+                  ? `Download · /${maxScale} Mbps`
                   : phase === 'upload'
-                    ? 'Upload · Mbps'
-                    : 'Mbps'}
+                    ? `Upload · /${maxScale} Mbps`
+                    : `Mbps (skala ${maxScale})`}
             </div>
           </div>
         </div>
 
         {/* Size Selector */}
         <div className="mt-5 flex items-center gap-2">
-          {([2, 6, 12] as const).map((mb) => (
+          {([4, 12, 24] as const).map((mb) => (
             <button
               key={mb}
               type="button"
@@ -229,29 +305,29 @@ export function SpeedTest() {
 
       {/* Metrics Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-        <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-3.5">
+        <div className="rounded-2xl neu-well p-3.5">
           <div className="text-[11px] text-[#8c97aa] flex items-center gap-1">
-            <Gauge className="w-3.5 h-3.5" /> Ping
+            <Gauge className="w-3.5 h-3.5" /> Ping (Med)
           </div>
           <div className="mt-1 font-mono text-lg font-semibold text-white tabular-nums">
             {pingMs !== null ? `${pingMs.toFixed(0)} ms` : '—'}
           </div>
         </div>
-        <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-3.5">
+        <div className="rounded-2xl neu-well p-3.5">
           <div className="text-[11px] text-[#8c97aa]">Jitter</div>
           <div className="mt-1 font-mono text-lg font-semibold text-white tabular-nums">
             {jitterMs !== null ? `${jitterMs.toFixed(1)} ms` : '—'}
           </div>
         </div>
-        <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-3.5">
-          <div className="text-[11px] text-[#7aa7e0] flex items-center gap-1">
+        <div className="rounded-2xl neu-well p-3.5">
+          <div className="text-[11px] text-[#7fb0ee] flex items-center gap-1">
             <ArrowDown className="w-3.5 h-3.5" /> Download
           </div>
           <div className="mt-1 font-mono text-lg font-semibold text-white tabular-nums">
             {downMbps !== null ? `${downMbps.toFixed(1)}` : '—'}
           </div>
         </div>
-        <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-3.5">
+        <div className="rounded-2xl neu-well p-3.5">
           <div className="text-[11px] text-[#49c496] flex items-center gap-1">
             <ArrowUp className="w-3.5 h-3.5" /> Upload
           </div>

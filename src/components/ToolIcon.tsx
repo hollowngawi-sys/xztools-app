@@ -1,21 +1,36 @@
 import {
   AudioLines,
   BookOpen,
+  Braces,
+  Calculator,
+  CloudSun,
   Code2,
+  CodeXml,
   Compass,
+  Dices,
   Download,
+  Eraser,
   FileCode2,
   FileSearch,
   Gauge,
+  Globe,
+  Hash,
+  ImagePlus,
+  KeyRound,
   Link2,
   Lock,
+  MessageCircle,
   MessageSquare,
+  MessageSquareQuote,
   Music2,
+  PlaySquare,
   QrCode,
+  Radar,
   RefreshCcw,
   ScanLine,
   Send,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Unlock,
@@ -71,5 +86,37 @@ export function ToolIcon({ id, className = 'w-5 h-5', strokeWidth = 1.85 }: { id
       return <User className={className} strokeWidth={strokeWidth} />;
     case 'settings':
       return <Settings className={className} strokeWidth={strokeWidth} />;
+    case 'cekdomain':
+      return <Globe className={className} strokeWidth={strokeWidth} />;
+    case 'cuaca':
+      return <CloudSun className={className} strokeWidth={strokeWidth} />;
+    case 'cekip':
+      return <Radar className={className} strokeWidth={strokeWidth} />;
+    case 'inspectweb':
+      return <CodeXml className={className} strokeWidth={strokeWidth} />;
+    case 'poster':
+      return <ImagePlus className={className} strokeWidth={strokeWidth} />;
+    case 'stream':
+      return <PlaySquare className={className} strokeWidth={strokeWidth} />;
+    case 'jsonformatter':
+      return <Braces className={className} strokeWidth={strokeWidth} />;
+    case 'base64hash':
+      return <Hash className={className} strokeWidth={strokeWidth} />;
+    case 'kalkulator':
+      return <Calculator className={className} strokeWidth={strokeWidth} />;
+    case 'passgen':
+      return <KeyRound className={className} strokeWidth={strokeWidth} />;
+    case 'removebg':
+      return <Eraser className={className} strokeWidth={strokeWidth} />;
+    case 'wadirect':
+      return <MessageCircle className={className} strokeWidth={strokeWidth} />;
+    case 'wheel':
+      return <Dices className={className} strokeWidth={strokeWidth} />;
+    case 'sec-headers':
+      return <ShieldAlert className={className} strokeWidth={strokeWidth} />;
+    case 'sslcheck':
+      return <ShieldCheck className={className} strokeWidth={strokeWidth} />;
+    case 'fake-wa':
+      return <MessageSquareQuote className={className} strokeWidth={strokeWidth} />;
   }
 }

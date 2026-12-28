@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Compass, Grid2X2, Home, Search } from 'lucide-react';
+import { Grid2X2, Home, Search } from 'lucide-react';
 import type { NavTab } from '../types';
 
 interface BottomNavProps {
@@ -10,7 +10,6 @@ interface BottomNavProps {
 
 const ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
   { id: 'home', label: 'Beranda', icon: Home },
-  { id: 'explore', label: 'Jelajah', icon: Compass },
   { id: 'tools', label: 'Alat', icon: Grid2X2 },
 ];
 
@@ -19,7 +18,7 @@ export function BottomNav({ activeTab, onSelectTab, onQuickSearch }: BottomNavPr
   const btnRefs = useRef<Partial<Record<NavTab, HTMLButtonElement | null>>>({});
   const [pill, setPill] = useState<{ left: number; width: number; ready: boolean }>({
     left: 0,
-    width: 72,
+    width: 84,
     ready: false,
   });
 
@@ -50,7 +49,7 @@ export function BottomNav({ activeTab, onSelectTab, onQuickSearch }: BottomNavPr
     >
       <div
         ref={trackRef}
-        className="mx-auto max-w-md glass-panel-sharp rounded-2xl h-[56px] grid grid-cols-4 items-center px-1.5 relative pointer-events-auto"
+        className="mx-auto max-w-sm glass-panel-sharp rounded-2xl h-[56px] grid grid-cols-3 items-center px-1.5 relative pointer-events-auto"
       >
         {pill.ready && (
           <div

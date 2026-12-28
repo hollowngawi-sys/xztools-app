@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  Compass,
   Grid2X2,
   Home,
   MessageSquareText,
+  PlaySquare,
   SlidersHorizontal,
   Terminal,
 } from 'lucide-react';
@@ -23,7 +23,6 @@ interface SidebarProps {
 
 const PRIMARY_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
   { id: 'home', label: 'Beranda', icon: Home },
-  { id: 'explore', label: 'Jelajah', icon: Compass },
   { id: 'tools', label: 'Semua Alat', icon: Grid2X2 },
 ];
 
@@ -175,6 +174,15 @@ export function Sidebar({
               >
                 <Terminal className="w-4 h-4 shrink-0 text-[#7fb0ee]" />
                 <span>ZXDeploy Studio</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenTool('stream')}
+                data-testid="sidebar-open-stream"
+                className="w-full h-[42px] px-3.5 rounded-xl glass-btn-secondary text-xs font-medium flex items-center gap-2.5 whitespace-nowrap"
+              >
+                <PlaySquare className="w-4 h-4 shrink-0 text-[#ff5b69]" />
+                <span>Stream YouTube</span>
               </button>
             </div>
           </div>

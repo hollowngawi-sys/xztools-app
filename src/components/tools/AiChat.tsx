@@ -37,7 +37,18 @@ export function AiChat({ onBack, onOpenMenu, aiConfig }: AiChatProps) {
   const abortRef = useRef<AbortController | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const activeModel = AI_MODELS.find((m) => m.id === aiConfig.modelId) || AI_MODELS[0];
+  const activeModel =
+    AI_MODELS.find((m) => m.id === aiConfig.modelId) ||
+    (/^gemini-/i.test(aiConfig.modelId)
+      ? {
+          id: aiConfig.modelId,
+          label: aiConfig.modelId,
+          provider: 'gemini' as const,
+          providerLabel: 'Gemini API',
+          requiresUserKey: true,
+          description: 'Model aktif dari API key Google AI Studio Anda.',
+        }
+      : AI_MODELS[0]);
 
   useEffect(() => {
     const el = listRef.current;

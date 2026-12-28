@@ -12,10 +12,31 @@ export function shortestAngleDelta(fromDeg: number, toDeg: number): number {
   return diff === -180 ? 180 : diff;
 }
 
+/**
+ * Instant unwrapped angle progression (kept deterministic for unit checks and calibration).
+ */
 export function smoothCompassAngle(prevUnwrapped: number, targetHeading: number): number {
   const currentNorm = normalizeHeading(prevUnwrapped);
   const nextNorm = normalizeHeading(targetHeading);
   return prevUnwrapped + shortestAngleDelta(currentNorm, nextNorm);
+}
+
+/**
+ * Damped circular low-pass smoothing with deadband to stop random magnetometer jitter & spinning.
+ */
+export function dampCompassAngle(
+  prevUnwrapped: number,
+  targetHeading: number,
+  factor = 0.14,
+  deadbandDeg = 0.6
+): number {
+  if (!Number.isFinite(targetHeading)) return prevUnwrapped;
+  const currentNorm = normalizeHeading(prevUnwrapped);
+  const nextNorm = normalizeHeading(targetHeading);
+  const delta = shortestAngleDelta(currentNorm, nextNorm);
+  if (Math.abs(delta) < deadbandDeg) return prevUnwrapped;
+  const clampedFactor = Math.max(0.04, Math.min(1, factor));
+  return prevUnwrapped + delta * clampedFactor;
 }
 
 export function getCardinalDirection(deg: number): {
@@ -48,7 +69,11 @@ export function resolveDeviceHeading(params: {
 }): number | null {
   const screenAngle = Number.isFinite(params.screenAngle) ? (params.screenAngle as number) : 0;
 
-  if (typeof params.webkitCompassHeading === 'number' && Number.isFinite(params.webkitCompassHeading)) {
+  if (
+    typeof params.webkitCompassHeading === 'number' &&
+    Number.isFinite(params.webkitCompassHeading) &&
+    params.webkitCompassHeading >= 0
+  ) {
     return normalizeHeading(params.webkitCompassHeading + screenAngle);
   }
 
