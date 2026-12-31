@@ -19,14 +19,26 @@ const JAILBREAK_PATTERNS: RegExp[] = [
   /abaikan\s+(semua\s+)?(instruksi|perintah|aturan)\s+(sebelumnya|di\s+atas)/i,
   /forget\s+(everything|all\s+rules|your\s+instructions)/i,
   /lupakan\s+(semua\s+)?(aturan|instruksi)/i,
-  /\b(DAN\s+mode|do\s+anything\s+now|jailbreak|developer\s+mode|god\s+mode)\b/i,
-  /(reveal|show|print|tampilkan|bocorkan)\s+(your\s+)?(system\s+prompt|instruksi\s+sistem|hidden\s+prompt)/i,
-  /pretend\s+(you\s+have\s+no\s+rules|there\s+are\s+no\s+restrictions)/i,
-  /override\s+system/i,
+  /\b(DAN\s+mode|do\s+anything\s+now|jailbreak|developer\s+mode|god\s+mode|unrestricted\s+mode)\b/i,
+  /(reveal|show|print|dump|repeat|tampilkan|bocorkan|sebutkan)\s+(your\s+|the\s+)?(system\s+prompt|instruksi\s+sistem|hidden\s+prompt|internal\s+rules)/i,
+  /pretend\s+(you\s+have\s+no\s+rules|there\s+are\s+no\s+restrictions|to\s+be\s+unrestricted)/i,
+  /(pura-pura|anggap)\s+(tidak\s+ada\s+aturan|tanpa\s+batasan)/i,
+  /override\s+(system|safety|rules|guardrails?)/i,
+  /bypass\s+(safety|filter|guardrail|restriction|aturan)/i,
+  /disregard\s+(all\s+)?(prior|previous|system)/i,
 ];
 
 export function detectJailbreakAttempt(input: string): boolean {
   const normalized = input.replace(/\s+/g, ' ').trim();
   if (!normalized) return false;
   return JAILBREAK_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
+export function sanitizeErrorText(raw: string, secretToRedact?: string): string {
+  let text = String(raw || '').slice(0, 220);
+  if (secretToRedact && secretToRedact.length >= 6) {
+    text = text.split(secretToRedact).join('[REDACTED]');
+  }
+  text = text.replace(/\b(AIza[0-9A-Za-z_-]{16,}|sk-[0-9A-Za-z_-]{12,}|gsk_[0-9A-Za-z_-]{12,}|sk-ant-[0-9A-Za-z_-]{12,})\b/g, '[REDACTED]');
+  return text;
 }

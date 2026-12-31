@@ -8,171 +8,143 @@ import {
 } from 'react';
 import {
   Brush,
+  Columns2,
   Download,
   Eraser,
+  Lock,
   Pipette,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
+  Undo2,
   Upload,
 } from 'lucide-react';
+import { computePortraitSafeAlpha } from '../../utils/bgRemover';
 
-type BrushTool = 'none' | 'erase' | 'restore' | 'pick';
-
-function colorDistance(r1: number, g1: number, b1: number, r2: number, g2: number, b2: number): number {
-  // Weighted perceptual RGB distance
-  const dr = r1 - r2;
-  const dg = g1 - g2;
-  const db = b1 - b2;
-  return Math.sqrt(0.299 * dr * dr + 0.587 * dg * dg + 0.114 * db * db);
-}
+type BrushTool = 'none' | 'erase' | 'restore' | 'protect' | 'pick';
 
 export function RemoveBg() {
   const [sourceUrl, setSourceUrl] = useState<string | null>(null);
   const [fileName, setFileName] = useState('xztools-cutout');
-  const [tolerance, setTolerance] = useState(38);
-  const [feather, setFeather] = useState(14);
+  const [tolerance, setTolerance] = useState(34);
+  const [feather, setFeather] = useState(12);
   const [edgeOnly, setEdgeOnly] = useState(true);
+  const [protectSkin, setProtectSkin] = useState(true);
+  const [edgeBarrier, setEdgeBarrier] = useState(78);
+  const [subjectShield, setSubjectShield] = useState(75);
   const [bgPreview, setBgPreview] = useState<'checker' | 'white' | 'black' | 'color'>('checker');
   const [bgColor, setBgColor] = useState('#1d4ed8');
   const [pickColor, setPickColor] = useState<[number, number, number] | null>(null);
   const [tool, setTool] = useState<BrushTool>('none');
-  const [brushSize, setBrushSize] = useState(28);
+  const [brushSize, setBrushSize] = useState(30);
   const [processing, setProcessing] = useState(false);
+  const [showBefore, setShowBefore] = useState(false);
+  const [maskVersion, setMaskVersion] = useState(0);
+  const [canUndo, setCanUndo] = useState(false);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
   const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const outCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const origPixelsRef = useRef<{ data: Uint8ClampedArray; w: number; h: number } | null>(null);
+  const protectMaskRef = useRef<Uint8Array | null>(null);
+  const eraseMaskRef = useRef<Uint8Array | null>(null);
+  const undoStackRef = useRef<Array<{ protect: Uint8Array; erase: Uint8Array }>>([]);
 
-  const runRemoval = useCallback(
-    (img: HTMLImageElement, targetColor: [number, number, number] | null) => {
-      const origCanvas = origCanvasRef.current;
+  const renderCanvas = useCallback(
+    (overlayProtect: boolean) => {
+      const base = origPixelsRef.current;
       const outCanvas = outCanvasRef.current;
-      if (!origCanvas || !outCanvas) return;
-
-      const maxDim = 1200;
-      const scale = Math.min(maxDim / img.naturalWidth, maxDim / img.naturalHeight, 1);
-      const w = Math.max(1, Math.round(img.naturalWidth * scale));
-      const h = Math.max(1, Math.round(img.naturalHeight * scale));
-
-      origCanvas.width = w;
-      origCanvas.height = h;
-      outCanvas.width = w;
-      outCanvas.height = h;
-
-      const octx = origCanvas.getContext('2d');
+      if (!base || !outCanvas) return;
+      const { w, h, data } = base;
+      if (outCanvas.width !== w) outCanvas.width = w;
+      if (outCanvas.height !== h) outCanvas.height = h;
       const ctx = outCanvas.getContext('2d');
-      if (!octx || !ctx) return;
+      if (!ctx) return;
 
-      octx.drawImage(img, 0, 0, w, h);
-      const imgData = octx.getImageData(0, 0, w, h);
-      const d = imgData.data;
-
-      // Sample average corner background color when user hasn't eyedropper-picked
-      const samplePixel = (x: number, y: number): [number, number, number] => {
-        const idx = (y * w + x) * 4;
-        return [d[idx], d[idx + 1], d[idx + 2]];
-      };
-      const seeds: Array<[number, number, number]> = targetColor
-        ? [targetColor]
-        : [
-            samplePixel(2, 2),
-            samplePixel(w - 3, 2),
-            samplePixel(2, h - 3),
-            samplePixel(w - 3, h - 3),
-          ];
-
-      const minSeedDist = (r: number, g: number, b: number) => {
-        let best = Infinity;
-        for (const s of seeds) {
-          const dist = colorDistance(r, g, b, s[0], s[1], s[2]);
-          if (dist < best) best = dist;
-        }
-        return best;
-      };
-
-      const softEdge = Math.max(1, feather);
-
-      if (edgeOnly) {
-        // BFS Flood Fill from all 4 image edges so interior matching colors stay intact
-        const visited = new Uint8Array(w * h);
-        const queue = new Int32Array(w * h);
-        let head = 0;
-        let tail = 0;
-
-        const tryPush = (x: number, y: number) => {
-          const p = y * w + x;
-          if (visited[p]) return;
-          const idx = p * 4;
-          const dist = minSeedDist(d[idx], d[idx + 1], d[idx + 2]);
-          if (dist <= tolerance + softEdge) {
-            visited[p] = 1;
-            queue[tail++] = p;
-          }
-        };
-
-        for (let x = 0; x < w; x++) {
-          tryPush(x, 0);
-          tryPush(x, h - 1);
-        }
-        for (let y = 0; y < h; y++) {
-          tryPush(0, y);
-          tryPush(w - 1, y);
-        }
-
-        while (head < tail) {
-          const p = queue[head++];
-          const x = p % w;
-          const y = (p - x) / w;
-          const idx = p * 4;
-          const dist = minSeedDist(d[idx], d[idx + 1], d[idx + 2]);
-          if (dist <= tolerance) {
-            d[idx + 3] = 0;
-          } else {
-            const ratio = (dist - tolerance) / softEdge;
-            d[idx + 3] = Math.min(d[idx + 3], Math.round(255 * Math.max(0, Math.min(1, ratio))));
-          }
-          if (x > 0) tryPush(x - 1, y);
-          if (x < w - 1) tryPush(x + 1, y);
-          if (y > 0) tryPush(x, y - 1);
-          if (y < h - 1) tryPush(x, y + 1);
-        }
-      } else {
-        for (let i = 0; i < d.length; i += 4) {
-          const dist = minSeedDist(d[i], d[i + 1], d[i + 2]);
-          if (dist <= tolerance) {
-            d[i + 3] = 0;
-          } else if (dist <= tolerance + softEdge) {
-            const ratio = (dist - tolerance) / softEdge;
-            d[i + 3] = Math.round(255 * ratio);
-          }
-        }
+      if (showBefore) {
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(data), w, h), 0, 0);
+        return;
       }
 
-      ctx.putImageData(imgData, 0, 0);
+      const alpha = computePortraitSafeAlpha(data, w, h, {
+        tolerance,
+        feather,
+        edgeOnly,
+        protectSkin,
+        edgeBarrierStrength: edgeBarrier,
+        subjectShield,
+        customSeed: pickColor,
+        protectMask: protectMaskRef.current,
+        eraseMask: eraseMaskRef.current,
+      });
+
+      const out = new Uint8ClampedArray(data.length);
+      const pm = protectMaskRef.current;
+      for (let p = 0; p < w * h; p++) {
+        const idx = p * 4;
+        if (overlayProtect && pm && pm[p]) {
+          // Subtle green tint while painting Kunci Subjek mask
+          out[idx] = Math.round(data[idx] * 0.65 + 45 * 0.35);
+          out[idx + 1] = Math.round(data[idx + 1] * 0.65 + 212 * 0.35);
+          out[idx + 2] = Math.round(data[idx + 2] * 0.65 + 150 * 0.35);
+          out[idx + 3] = 255;
+        } else {
+          out[idx] = data[idx];
+          out[idx + 1] = data[idx + 1];
+          out[idx + 2] = data[idx + 2];
+          out[idx + 3] = alpha[p];
+        }
+      }
+      ctx.putImageData(new ImageData(out, w, h), 0, 0);
     },
-    [edgeOnly, feather, tolerance]
+    [edgeBarrier, edgeOnly, feather, pickColor, protectSkin, showBefore, subjectShield, tolerance]
   );
 
-  const imgRef = useRef<HTMLImageElement | null>(null);
+  useEffect(() => {
+    if (!origPixelsRef.current) return;
+    setProcessing(true);
+    const id = window.setTimeout(() => {
+      renderCanvas(tool === 'protect');
+      setProcessing(false);
+    }, 10);
+    return () => window.clearTimeout(id);
+  }, [renderCanvas, maskVersion, tool]);
 
   useEffect(() => {
     if (!sourceUrl) return;
-    setProcessing(true);
     const img = new Image();
     img.onload = () => {
       imgRef.current = img;
-      runRemoval(img, pickColor);
-      setProcessing(false);
+      const origCanvas = origCanvasRef.current;
+      if (!origCanvas) return;
+      const maxDim = 960;
+      const scale = Math.min(maxDim / img.naturalWidth, maxDim / img.naturalHeight, 1);
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      origCanvas.width = w;
+      origCanvas.height = h;
+      const octx = origCanvas.getContext('2d');
+      if (!octx) return;
+      octx.drawImage(img, 0, 0, w, h);
+      const imgData = octx.getImageData(0, 0, w, h);
+      origPixelsRef.current = { data: new Uint8ClampedArray(imgData.data), w, h };
+      protectMaskRef.current = new Uint8Array(w * h);
+      eraseMaskRef.current = new Uint8Array(w * h);
+      undoStackRef.current = [];
+      setCanUndo(false);
+      setMaskVersion((v) => v + 1);
     };
     img.src = sourceUrl;
-  }, [sourceUrl, pickColor, runRemoval]);
+  }, [sourceUrl]);
 
   const handleUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setFileName(file.name.replace(/\.[^.]+$/, '') || 'xztools-cutout');
     setPickColor(null);
+    setShowBefore(false);
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') setSourceUrl(reader.result);
@@ -191,74 +163,138 @@ export function RemoveBg() {
     };
   };
 
-  const applyBrushAt = (x: number, y: number) => {
-    const outCanvas = outCanvasRef.current;
-    const origCanvas = origCanvasRef.current;
-    if (!outCanvas || !origCanvas) return;
-    const ctx = outCanvas.getContext('2d');
-    const octx = origCanvas.getContext('2d');
-    if (!ctx || !octx) return;
+  const pushUndoSnapshot = () => {
+    if (!protectMaskRef.current || !eraseMaskRef.current) return;
+    undoStackRef.current.push({
+      protect: new Uint8Array(protectMaskRef.current),
+      erase: new Uint8Array(eraseMaskRef.current),
+    });
+    if (undoStackRef.current.length > 12) undoStackRef.current.shift();
+    setCanUndo(true);
+  };
 
-    if (tool === 'erase') {
-      ctx.save();
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.beginPath();
-      ctx.arc(x, y, brushSize, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    } else if (tool === 'restore') {
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(x, y, brushSize, 0, Math.PI * 2);
-      ctx.clip();
-      ctx.drawImage(origCanvas, 0, 0);
-      ctx.restore();
+  const handleUndo = () => {
+    const last = undoStackRef.current.pop();
+    if (!last) return;
+    protectMaskRef.current = last.protect;
+    eraseMaskRef.current = last.erase;
+    setCanUndo(undoStackRef.current.length > 0);
+    setMaskVersion((v) => v + 1);
+  };
+
+  const stampMask = (cx: number, cy: number) => {
+    const base = origPixelsRef.current;
+    const pm = protectMaskRef.current;
+    const em = eraseMaskRef.current;
+    if (!base || !pm || !em) return;
+    const { w, h } = base;
+    const r = Math.max(4, Math.round(brushSize));
+    const r2 = r * r;
+    const minX = Math.max(0, cx - r);
+    const maxX = Math.min(w - 1, cx + r);
+    const minY = Math.max(0, cy - r);
+    const maxY = Math.min(h - 1, cy + r);
+
+    for (let y = minY; y <= maxY; y++) {
+      const dy = y - cy;
+      const row = y * w;
+      for (let x = minX; x <= maxX; x++) {
+        const dx = x - cx;
+        if (dx * dx + dy * dy > r2) continue;
+        const p = row + x;
+        if (tool === 'erase') {
+          em[p] = 1;
+          pm[p] = 0;
+        } else if (tool === 'restore' || tool === 'protect') {
+          pm[p] = 1;
+          em[p] = 0;
+        }
+      }
     }
+    setMaskVersion((v) => v + 1);
   };
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const pt = getCanvasPoint(e);
-    if (!pt) return;
+    if (!pt || !origPixelsRef.current) return;
     if (tool === 'pick') {
-      const octx = origCanvasRef.current?.getContext('2d');
-      if (!octx) return;
-      const px = octx.getImageData(pt.x, pt.y, 1, 1).data;
-      setPickColor([px[0], px[1], px[2]]);
+      const { data, w } = origPixelsRef.current;
+      const idx = (pt.y * w + pt.x) * 4;
+      setPickColor([data[idx], data[idx + 1], data[idx + 2]]);
       setTool('none');
       return;
     }
-    if (tool === 'erase' || tool === 'restore') {
+    if (tool === 'erase' || tool === 'restore' || tool === 'protect') {
+      pushUndoSnapshot();
       drawingRef.current = true;
       (e.currentTarget as HTMLCanvasElement).setPointerCapture(e.pointerId);
-      applyBrushAt(pt.x, pt.y);
+      stampMask(pt.x, pt.y);
     }
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!drawingRef.current) return;
     const pt = getCanvasPoint(e);
-    if (pt) applyBrushAt(pt.x, pt.y);
+    if (pt) stampMask(pt.x, pt.y);
+  };
+
+  const handleResetMasks = () => {
+    const base = origPixelsRef.current;
+    if (!base) return;
+    protectMaskRef.current = new Uint8Array(base.w * base.h);
+    eraseMaskRef.current = new Uint8Array(base.w * base.h);
+    undoStackRef.current = [];
+    setCanUndo(false);
+    setPickColor(null);
+    setMaskVersion((v) => v + 1);
   };
 
   const handleDownload = () => {
-    const outCanvas = outCanvasRef.current;
-    if (!outCanvas) return;
+    const base = origPixelsRef.current;
+    if (!base) return;
+    const { w, h, data } = base;
+    const alpha = computePortraitSafeAlpha(data, w, h, {
+      tolerance,
+      feather,
+      edgeOnly,
+      protectSkin,
+      edgeBarrierStrength: edgeBarrier,
+      subjectShield,
+      customSeed: pickColor,
+      protectMask: protectMaskRef.current,
+      eraseMask: eraseMaskRef.current,
+    });
+    const fgCanvas = document.createElement('canvas');
+    fgCanvas.width = w;
+    fgCanvas.height = h;
+    const fctx = fgCanvas.getContext('2d');
+    if (!fctx) return;
+    const out = new Uint8ClampedArray(data.length);
+    for (let p = 0; p < w * h; p++) {
+      const idx = p * 4;
+      out[idx] = data[idx];
+      out[idx + 1] = data[idx + 1];
+      out[idx + 2] = data[idx + 2];
+      out[idx + 3] = alpha[p];
+    }
+    fctx.putImageData(new ImageData(out, w, h), 0, 0);
+
     const exportCanvas = document.createElement('canvas');
-    exportCanvas.width = outCanvas.width;
-    exportCanvas.height = outCanvas.height;
+    exportCanvas.width = w;
+    exportCanvas.height = h;
     const ctx = exportCanvas.getContext('2d');
     if (!ctx) return;
     if (bgPreview === 'white') {
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+      ctx.fillRect(0, 0, w, h);
     } else if (bgPreview === 'black') {
       ctx.fillStyle = '#000000';
-      ctx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+      ctx.fillRect(0, 0, w, h);
     } else if (bgPreview === 'color') {
       ctx.fillStyle = bgColor;
-      ctx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+      ctx.fillRect(0, 0, w, h);
     }
-    ctx.drawImage(outCanvas, 0, 0);
+    ctx.drawImage(fgCanvas, 0, 0);
     const a = document.createElement('a');
     a.download = `${fileName}-nobg.png`;
     a.href = exportCanvas.toDataURL('image/png');
@@ -291,10 +327,10 @@ export function RemoveBg() {
           </div>
           <div className="space-y-1.5 max-w-md mx-auto">
             <h3 className="font-display text-lg font-bold text-white">
-              Hapus Latar Belakang 100% di Browser
+              Hapus Latar Mode Potret (Aman untuk Orang)
             </h3>
             <p className="text-xs sm:text-sm text-[#9aa7bc]">
-              Gratis tanpa server & privasi terjaga. Mendukung deteksi tepi otomatis, pipet warna latar, kuas hapus/pulihkan manual, dan ekspor PNG transparan.
+              Dilengkapi pelindung warna kulit, penghalang kontur tepi (Sobel), pelindung subjek tengah, dan kuas <strong className="text-white">Kunci Subjek</strong> agar wajah, baju, dan tubuh tidak ikut terhapus.
             </p>
           </div>
           <button
@@ -311,16 +347,46 @@ export function RemoveBg() {
         <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_0.85fr] gap-5 items-start">
           <div className="glass-panel rounded-3xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#9aa7bc]">
-              <span>{processing ? 'Memproses...' : tool === 'pick' ? 'Ketuk warna latar yang ingin dihapus' : tool === 'erase' ? 'Geser untuk menghapus manual' : tool === 'restore' ? 'Geser untuk memulihkan bagian foto' : 'Hasil PNG Transparan'}</span>
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                className="text-[#7fb0ee] hover:underline"
-              >
-                Ganti Foto
-              </button>
+              <span>
+                {processing
+                  ? 'Memproses...'
+                  : tool === 'pick'
+                    ? 'Ketuk warna latar yang ingin dihapus'
+                    : tool === 'protect'
+                      ? 'Sapukan di tubuh/wajah untuk mengunci subjek (hijau)'
+                      : tool === 'erase'
+                        ? 'Geser untuk menghapus sisa latar'
+                        : tool === 'restore'
+                          ? 'Geser untuk memulihkan bagian foto'
+                          : showBefore
+                            ? 'Pratinjau Foto Asli'
+                            : 'Hasil PNG Potret Aman'}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBefore((b) => !b)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 ${
+                    showBefore ? 'glass-btn-primary' : 'glass-btn-secondary'
+                  }`}
+                >
+                  <Columns2 className="w-3 h-3" />
+                  {showBefore ? 'Sesudah' : 'Bandingkan'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  className="text-[#7fb0ee] hover:underline"
+                >
+                  Ganti Foto
+                </button>
+              </div>
             </div>
-            <div className="rounded-2xl overflow-hidden flex items-center justify-center min-h-[300px] max-h-[500px] p-2" style={previewBgStyle}>
+
+            <div
+              className="rounded-2xl overflow-hidden flex items-center justify-center min-h-[300px] max-h-[500px] p-2"
+              style={previewBgStyle}
+            >
               <canvas
                 ref={outCanvasRef}
                 onPointerDown={handlePointerDown}
@@ -332,6 +398,7 @@ export function RemoveBg() {
                 }`}
               />
             </div>
+
             <button
               type="button"
               onClick={handleDownload}
@@ -344,8 +411,55 @@ export function RemoveBg() {
 
           <div className="glass-panel rounded-2xl p-4 space-y-4">
             <div className="space-y-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#4fd1a2] flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Perlindungan Subjek / Orang
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-[#dce5f3] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={protectSkin}
+                  onChange={(e) => setProtectSkin(e.target.checked)}
+                  className="accent-[#4fd1a2]"
+                />
+                Lindungi Warna Kulit (Wajah, Leher &amp; Tangan)
+              </label>
+
+              <label className="block space-y-1 text-xs text-[#c8d4e6]">
+                <div className="flex justify-between">
+                  <span>Lindungi Subjek Tengah</span>
+                  <span className="font-mono">{subjectShield}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={subjectShield}
+                  onChange={(e) => setSubjectShield(Number(e.target.value))}
+                  className="w-full accent-[#4fd1a2]"
+                />
+              </label>
+
+              <label className="block space-y-1 text-xs text-[#c8d4e6]">
+                <div className="flex justify-between">
+                  <span>Penghalang Tepi (Sobel)</span>
+                  <span className="font-mono">{edgeBarrier}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={edgeBarrier}
+                  onChange={(e) => setEdgeBarrier(Number(e.target.value))}
+                  className="w-full accent-[#4fd1a2]"
+                />
+              </label>
+            </div>
+
+            <div className="space-y-2.5 pt-2 border-t border-white/[0.08]">
               <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#9aa7bc]">
-                Sensitivitas Otomatis
+                Sensitivitas Latar
               </div>
               <label className="block space-y-1 text-xs text-[#c8d4e6]">
                 <div className="flex justify-between">
@@ -355,7 +469,7 @@ export function RemoveBg() {
                 <input
                   type="range"
                   min={5}
-                  max={140}
+                  max={120}
                   value={tolerance}
                   onChange={(e) => setTolerance(Number(e.target.value))}
                   className="w-full accent-[#7fb0ee]"
@@ -368,8 +482,8 @@ export function RemoveBg() {
                 </div>
                 <input
                   type="range"
-                  min={1}
-                  max={60}
+                  min={2}
+                  max={40}
                   value={feather}
                   onChange={(e) => setFeather(Number(e.target.value))}
                   className="w-full accent-[#7fb0ee]"
@@ -387,24 +501,45 @@ export function RemoveBg() {
             </div>
 
             <div className="space-y-2 pt-2 border-t border-white/[0.08]">
-              <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#9aa7bc]">
-                Kuas Perhalus & Pipet
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#9aa7bc]">
+                  Kuas Perhalus &amp; Kunci
+                </span>
+                {canUndo && (
+                  <button
+                    type="button"
+                    onClick={handleUndo}
+                    className="text-[11px] text-[#7fb0ee] inline-flex items-center gap-1 hover:underline"
+                  >
+                    <Undo2 className="w-3 h-3" /> Undo
+                  </button>
+                )}
               </div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTool((t) => (t === 'protect' ? 'none' : 'protect'))}
+                  className={`min-h-[38px] rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 ${
+                    tool === 'protect' ? 'glass-btn-primary' : 'glass-btn-secondary'
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Kunci Subjek
+                </button>
                 <button
                   type="button"
                   onClick={() => setTool((t) => (t === 'pick' ? 'none' : 'pick'))}
-                  className={`min-h-[38px] rounded-xl text-xs font-medium flex items-center justify-center gap-1 ${
+                  className={`min-h-[38px] rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 ${
                     tool === 'pick' ? 'glass-btn-primary' : 'glass-btn-secondary'
                   }`}
                 >
                   <Pipette className="w-3.5 h-3.5" />
-                  Pipet
+                  Pipet Latar
                 </button>
                 <button
                   type="button"
                   onClick={() => setTool((t) => (t === 'erase' ? 'none' : 'erase'))}
-                  className={`min-h-[38px] rounded-xl text-xs font-medium flex items-center justify-center gap-1 ${
+                  className={`min-h-[38px] rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 ${
                     tool === 'erase' ? 'glass-btn-primary' : 'glass-btn-secondary'
                   }`}
                 >
@@ -414,7 +549,7 @@ export function RemoveBg() {
                 <button
                   type="button"
                   onClick={() => setTool((t) => (t === 'restore' ? 'none' : 'restore'))}
-                  className={`min-h-[38px] rounded-xl text-xs font-medium flex items-center justify-center gap-1 ${
+                  className={`min-h-[38px] rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 ${
                     tool === 'restore' ? 'glass-btn-primary' : 'glass-btn-secondary'
                   }`}
                 >
@@ -422,7 +557,7 @@ export function RemoveBg() {
                   Pulih
                 </button>
               </div>
-              {(tool === 'erase' || tool === 'restore') && (
+              {(tool === 'erase' || tool === 'restore' || tool === 'protect') && (
                 <label className="block space-y-1 text-xs text-[#c8d4e6]">
                   <div className="flex justify-between">
                     <span>Ukuran Kuas</span>
@@ -438,15 +573,13 @@ export function RemoveBg() {
                   />
                 </label>
               )}
-              {pickColor && (
-                <button
-                  type="button"
-                  onClick={() => setPickColor(null)}
-                  className="text-[11px] text-[#7fb0ee] inline-flex items-center gap-1 hover:underline"
-                >
-                  <RotateCcw className="w-3 h-3" /> Reset warna latar otomatis
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleResetMasks}
+                className="text-[11px] text-[#9aa7bc] inline-flex items-center gap-1 hover:text-white"
+              >
+                <RotateCcw className="w-3 h-3" /> Reset semua sapuan &amp; warna pipet
+              </button>
             </div>
 
             <div className="space-y-2 pt-2 border-t border-white/[0.08]">

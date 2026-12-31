@@ -12,7 +12,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { parseQrPayload } from '../../utils/qrFormat';
-import { sanitizeHref } from '../../utils/url';
+import { sanitizeActionHref, sanitizeHref } from '../../utils/url';
 
 interface ScanQrProps {
   onBack: () => void;
@@ -324,7 +324,7 @@ export function ScanQr({ onBack }: ScanQrProps) {
               if (ctx) {
                 ctx.drawImage(v, 0, 0, w, h);
                 frameCountRef.current++;
-                const aggressive = frameCountRef.current % 3 === 0;
+                const aggressive = frameCountRef.current % 2 === 0;
                 const decoded = decodeCanvasWithJsQr(c, aggressive);
                 if (decoded) {
                   handleDetected(decoded, 'QR CODE');
@@ -563,81 +563,93 @@ export function ScanQr({ onBack }: ScanQrProps) {
         )}
       </footer>
 
-      {/* Result Sheet */}
+      {/* Full-Screen Result Overlay */}
       {payload && (
-        <div className="fixed inset-x-0 bottom-0 z-30 p-4 pb-safe animate-xz-overlay" data-testid="scanqr-result-sheet">
-          <div className="max-w-lg mx-auto glass-panel-sharp rounded-3xl p-5 space-y-4">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#49c496]">
+        <div
+          className="fixed inset-0 z-40 h-[100dvh] w-full bg-[#090d15]/98 backdrop-blur-xl flex flex-col p-5 sm:p-8 pt-safe pb-safe animate-xz-fade overflow-y-auto"
+          data-testid="scanqr-result-sheet"
+        >
+          <div className="max-w-xl w-full mx-auto flex-1 flex flex-col justify-between gap-6 py-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#49c496]/15 border border-[#49c496]/35 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#6ee7b7]">
+                <Check className="w-3.5 h-3.5" />
                 <span>{payload.label}</span>
-                <span className="font-mono text-[#7fb0ee]">{resultFormat}</span>
+              </div>
+              <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 font-mono text-[11px] text-[#93c5fd]">
+                {resultFormat}
+              </span>
+            </div>
+
+            <div className="glass-panel rounded-3xl p-6 space-y-4 my-auto">
+              <div className="text-[11px] font-mono uppercase tracking-[0.16em] text-[#8f9eb6]">
+                Hasil Pemindaian Layar Penuh
               </div>
               {payload.wifi ? (
-                <div className="neu-well rounded-xl p-3 space-y-1 text-xs font-mono">
-                  <div className="flex items-center gap-2 text-white">
-                    <Wifi className="w-3.5 h-3.5 text-[#7fb0ee]" />
+                <div className="neu-well rounded-2xl p-4 space-y-2 text-sm font-mono">
+                  <div className="flex items-center gap-2 text-white font-semibold">
+                    <Wifi className="w-4 h-4 text-[#7fb0ee]" />
                     <span>SSID: {payload.wifi.ssid || '—'}</span>
                   </div>
                   <div className="text-[#dce5f3]">Sandi: {payload.wifi.password || '(Tanpa sandi)'}</div>
-                  <div className="text-[#8f9eb6]">Enkripsi: {payload.wifi.encryption}</div>
+                  <div className="text-[#8f9eb6] text-xs">Enkripsi: {payload.wifi.encryption}</div>
                 </div>
               ) : (
                 <p
-                  className="text-sm font-mono text-white break-all max-h-32 overflow-y-auto"
+                  className="text-base sm:text-lg font-mono leading-relaxed text-white break-all max-h-[42vh] overflow-y-auto select-all"
                   data-testid="scanqr-result-text"
                 >
                   {payload.raw}
                 </p>
               )}
+              {payload.type === 'url' && (
+                <p className="text-xs text-[#9aa7bc]">
+                  Tautan web terdeteksi. Pastikan alamat situs aman sebelum membukanya.
+                </p>
+              )}
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => void handleCopy(payload.wifi?.password || payload.raw)}
-                className="min-h-[46px] rounded-xl glass-btn-secondary text-sm font-medium flex items-center justify-center gap-2"
-              >
-                {copied ? <Check className="w-4 h-4 text-[#49c496]" /> : <Copy className="w-4 h-4" />}
-                <span>{copied ? 'Disalin' : payload.wifi ? 'Salin Sandi' : 'Salin'}</span>
-              </button>
+            <div className="space-y-3">
               {payload.url && payload.type === 'url' ? (
                 <a
                   href={sanitizeHref(payload.url)}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="min-h-[46px] rounded-xl glass-btn-primary text-sm font-semibold flex items-center justify-center gap-2"
+                  data-testid="scanqr-open-url"
+                  className="w-full min-h-[52px] rounded-2xl glass-btn-primary text-base font-bold flex items-center justify-center gap-2"
                 >
-                  <ExternalLink className="w-4 h-4" />
-                  <span>Buka Tautan</span>
+                  <ExternalLink className="w-5 h-5" />
+                  <span>Buka Website</span>
                 </a>
               ) : payload.url ? (
                 <a
-                  href={payload.url}
-                  className="min-h-[46px] rounded-xl glass-btn-primary text-sm font-semibold flex items-center justify-center gap-2"
+                  href={sanitizeActionHref(payload.url)}
+                  data-testid="scanqr-open-action"
+                  className="w-full min-h-[52px] rounded-2xl glass-btn-primary text-base font-bold flex items-center justify-center gap-2"
                 >
-                  <ExternalLink className="w-4 h-4" />
+                  <ExternalLink className="w-5 h-5" />
                   <span>Buka</span>
                 </a>
-              ) : (
+              ) : null}
+
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => void handleCopy(payload.wifi?.password || payload.raw)}
+                  className="min-h-[48px] rounded-2xl glass-btn-secondary text-sm font-semibold flex items-center justify-center gap-2"
+                >
+                  {copied ? <Check className="w-4 h-4 text-[#49c496]" /> : <Copy className="w-4 h-4" />}
+                  <span>{copied ? 'Disalin' : payload.wifi ? 'Salin Sandi' : 'Salin Hasil'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={resetScan}
-                  className="min-h-[46px] rounded-xl glass-btn-primary text-sm font-semibold"
+                  data-testid="scanqr-rescan-btn"
+                  className="min-h-[48px] rounded-2xl bg-white/10 hover:bg-white/16 border border-white/15 text-white text-sm font-semibold"
                 >
-                  Pindai Lagi
+                  Scan Lagi
                 </button>
-              )}
+              </div>
             </div>
-
-            {payload.url && (
-              <button
-                type="button"
-                onClick={resetScan}
-                className="w-full py-2 text-xs text-[#9aa4b4] hover:text-white"
-              >
-                Pindai QR lainnya
-              </button>
-            )}
           </div>
         </div>
       )}

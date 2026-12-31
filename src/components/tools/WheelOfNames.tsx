@@ -67,12 +67,21 @@ export function WheelOfNames() {
     [rawText]
   );
 
+  const [confettiBurst, setConfettiBurst] = useState(0);
+
+  const getAudioCtx = useCallback(() => {
+    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!audioCtxRef.current) audioCtxRef.current = new Ctx();
+    if (audioCtxRef.current.state === 'suspended') {
+      void audioCtxRef.current.resume().catch(() => undefined);
+    }
+    return audioCtxRef.current;
+  }, []);
+
   const playTick = useCallback(() => {
     if (!soundOn) return;
     try {
-      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!audioCtxRef.current) audioCtxRef.current = new Ctx();
-      const ctx = audioCtxRef.current;
+      const ctx = getAudioCtx();
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
@@ -86,7 +95,72 @@ export function WheelOfNames() {
     } catch {
       // Ignore audio block
     }
-  }, [soundOn]);
+  }, [getAudioCtx, soundOn]);
+
+  // Birthday-style celebratory party trumpet / horn fanfare
+  const playWinnerFanfare = useCallback(() => {
+    if (!soundOn) return;
+    try {
+      const ctx = getAudioCtx();
+      const now = ctx.currentTime;
+
+      const brassNote = (freq: number, startOffset: number, dur: number, vol = 0.14) => {
+        const osc = ctx.createOscillator();
+        const osc2 = ctx.createOscillator();
+        const filter = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now + startOffset);
+        osc2.type = 'triangle';
+        osc2.frequency.setValueAtTime(freq * 1.004, now + startOffset);
+
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(650, now + startOffset);
+        filter.frequency.exponentialRampToValueAtTime(2400, now + startOffset + 0.05);
+        filter.frequency.exponentialRampToValueAtTime(1100, now + startOffset + dur);
+
+        gain.gain.setValueAtTime(0.001, now + startOffset);
+        gain.gain.linearRampToValueAtTime(vol, now + startOffset + 0.03);
+        gain.gain.exponentialRampToValueAtTime(vol * 0.72, now + startOffset + dur * 0.6);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + dur);
+
+        osc.connect(filter);
+        osc2.connect(filter);
+        filter.connect(gain);
+        gain.connect(ctx.destination);
+
+        osc.start(now + startOffset);
+        osc2.start(now + startOffset);
+        osc.stop(now + startOffset + dur + 0.02);
+        osc2.stop(now + startOffset + dur + 0.02);
+      };
+
+      // Party horn pop (whoop!)
+      const hornOsc = ctx.createOscillator();
+      const hornGain = ctx.createGain();
+      hornOsc.type = 'sawtooth';
+      hornOsc.frequency.setValueAtTime(260, now);
+      hornOsc.frequency.exponentialRampToValueAtTime(560, now + 0.14);
+      hornGain.gain.setValueAtTime(0.001, now);
+      hornGain.gain.linearRampToValueAtTime(0.11, now + 0.03);
+      hornGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      hornOsc.connect(hornGain);
+      hornGain.connect(ctx.destination);
+      hornOsc.start(now);
+      hornOsc.stop(now + 0.2);
+
+      // Ta-da-da-DAAA! bright trumpet melody
+      brassNote(523.25, 0.16, 0.13, 0.12); // C5
+      brassNote(659.25, 0.30, 0.13, 0.13); // E5
+      brassNote(783.99, 0.44, 0.15, 0.14); // G5
+      brassNote(1046.5, 0.60, 0.58, 0.17); // C6 sustain
+      brassNote(783.99, 0.60, 0.58, 0.08); // harmony G5
+      brassNote(659.25, 0.60, 0.58, 0.08); // harmony E5
+    } catch {
+      // Ignore audio block
+    }
+  }, [getAudioCtx, soundOn]);
 
   const drawWheel = useCallback(
     (rot: number) => {
@@ -208,6 +282,8 @@ export function WheelOfNames() {
         setSpinning(false);
         const picked = items[idx];
         setWinner(picked);
+        setConfettiBurst((n) => n + 1);
+        playWinnerFanfare();
         setHistory((prev) => {
           const next = [picked, ...prev].slice(0, 15);
           try {
@@ -285,13 +361,37 @@ export function WheelOfNames() {
 
         {winner && (
           <div
-            className="w-full rounded-2xl border border-[#4fd1a2]/40 bg-[#4fd1a2]/10 p-4 text-center space-y-1 animate-xz-fade"
+            key={confettiBurst}
+            className="relative overflow-hidden w-full rounded-2xl border border-[#4fd1a2]/45 bg-[#4fd1a2]/12 p-4 text-center space-y-1.5 animate-xz-fade"
             data-testid="wheel-winner-banner"
           >
-            <div className="inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider text-[#4fd1a2]">
-              <Trophy className="w-4 h-4" /> Pemenang Terpilih
+            {/* Celebratory confetti dots */}
+            <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+              {['#fbbf24', '#4fd1a2', '#f472b6', '#60a5fa', '#a78bfa', '#fb7185', '#34d399', '#facc15'].map((c, idx) => (
+                <span
+                  key={idx}
+                  className="absolute w-2 h-2 rounded-sm opacity-85 animate-bounce"
+                  style={{
+                    backgroundColor: c,
+                    left: `${8 + idx * 12}%`,
+                    top: `${idx % 2 === 0 ? 12 : 68}%`,
+                    animationDelay: `${idx * 90}ms`,
+                    transform: `rotate(${idx * 35}deg)`,
+                  }}
+                />
+              ))}
             </div>
-            <div className="font-display text-2xl font-bold text-white">{winner}</div>
+            <div className="relative z-10 inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider text-[#4fd1a2]">
+              <Trophy className="w-4 h-4" /> Pemenang Terpilih!
+            </div>
+            <div className="relative z-10 font-display text-2xl font-bold text-white">{winner}</div>
+            <button
+              type="button"
+              onClick={playWinnerFanfare}
+              className="relative z-10 mt-1 text-[11px] font-mono text-[#7fb0ee] hover:underline"
+            >
+              Tiup Terompet Lagi
+            </button>
           </div>
         )}
       </div>

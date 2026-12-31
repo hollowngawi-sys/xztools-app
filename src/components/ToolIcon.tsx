@@ -1,5 +1,6 @@
 import {
   AudioLines,
+  BookMarked,
   BookOpen,
   Braces,
   Calculator,
@@ -12,12 +13,14 @@ import {
   Eraser,
   FileCode2,
   FileSearch,
+  FileText,
   Gauge,
   Globe,
   Hash,
   ImagePlus,
   KeyRound,
   Link2,
+  ListMusic,
   Lock,
   MessageCircle,
   MessageSquare,
@@ -118,5 +121,11 @@ export function ToolIcon({ id, className = 'w-5 h-5', strokeWidth = 1.85 }: { id
       return <ShieldCheck className={className} strokeWidth={strokeWidth} />;
     case 'fake-wa':
       return <MessageSquareQuote className={className} strokeWidth={strokeWidth} />;
+    case 'komik':
+      return <BookMarked className={className} strokeWidth={strokeWidth} />;
+    case 'musik':
+      return <ListMusic className={className} strokeWidth={strokeWidth} />;
+    case 'pdfstudio':
+      return <FileText className={className} strokeWidth={strokeWidth} />;
   }
 }

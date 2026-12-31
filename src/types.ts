@@ -36,7 +36,10 @@ export type ToolId =
   | 'wheel'
   | 'sec-headers'
   | 'sslcheck'
-  | 'fake-wa';
+  | 'fake-wa'
+  | 'komik'
+  | 'musik'
+  | 'pdfstudio';
 
 export type NavTab = 'home' | 'tools';
 
@@ -58,11 +61,11 @@ export const TOOL_CATALOG: ToolDefinition[] = [
     id: 'aichat',
     order: 1,
     title: 'AI Chat',
-    subtitle: 'Asisten layar penuh oleh XZURE, tahan jailbreak & multi-model',
+    subtitle: 'Chat DeepSeek, ChatGPT, Claude & Gemini (API key sesi Anda)',
     category: 'utama',
     featured: true,
     fullScreen: true,
-    keywords: ['ai', 'chat', 'assistant', 'gemini', 'xzure', 'tanya', 'model'],
+    keywords: ['ai', 'chat', 'assistant', 'gemini', 'deepseek', 'chatgpt', 'openai', 'claude', 'anthropic', 'xzure', 'model'],
   },
   {
     id: 'zxdeploy',
@@ -369,13 +372,42 @@ export const TOOL_CATALOG: ToolDefinition[] = [
     id: 'fake-wa',
     order: 38,
     title: 'Fake Chat WA',
-    subtitle: 'Buat mockup chat WhatsApp, reaksi emoji, menu konteks, & PNG HD',
+    subtitle: 'Mockup WhatsApp ultra-realistis: multi-chat, doodle, menu & PNG HD',
     category: 'media',
     keywords: ['fake', 'wa', 'whatsapp', 'chat', 'mockup', 'prank', 'stiker', 'png'],
   },
+  {
+    id: 'komik',
+    order: 39,
+    title: 'Komik & Manhwa',
+    subtitle: 'Baca manga, manhwa & manhua lengkap dengan bahasa ID/EN & auto-translate',
+    category: 'media',
+    featured: true,
+    fullScreen: true,
+    keywords: ['komik', 'manhwa', 'manga', 'manhua', 'wibu', 'anime', 'baca', 'translate', 'indo', 'webtoon'],
+  },
+  {
+    id: 'musik',
+    order: 40,
+    title: 'Playlist Lagu',
+    subtitle: 'Tangga lagu trending, cari lagu cepat, buat playlist & putar penuh',
+    category: 'media',
+    featured: true,
+    fullScreen: true,
+    keywords: ['musik', 'lagu', 'playlist', 'trending', 'mp3', 'song', 'spotify', 'youtube', 'audio'],
+  },
+  {
+    id: 'pdfstudio',
+    order: 41,
+    title: 'PDF Studio & Unduh',
+    subtitle: 'Unduh PDF publik, cari link PDF web, inspeksi kunci & buat PDF',
+    category: 'developer',
+    featured: true,
+    keywords: ['pdf', 'unduh', 'download', 'dokumen', 'kunci', 'encrypt', 'buat pdf', 'gambar ke pdf', 'teks ke pdf', 'cari pdf'],
+  },
 ];
 
-export type AiProvider = 'gemini' | 'openrouter' | 'groq' | 'openai';
+export type AiProvider = 'gemini' | 'openai' | 'deepseek' | 'anthropic' | 'groq' | 'openrouter';
 
 export interface AiModelOption {
   id: string;
@@ -387,19 +419,20 @@ export interface AiModelOption {
 }
 
 export const AI_MODELS: AiModelOption[] = [
+  // Gemini (Latest non-Helium)
   {
     id: 'gemini-3.5-flash-lite',
     label: 'Gemini 3.5 Flash-Lite',
     provider: 'gemini',
-    providerLabel: 'Gemini API',
+    providerLabel: 'Gemini',
     requiresUserKey: true,
-    description: 'Model terbaru cepat & hemat pengganti resmi Gemini 2.5 Flash (via API key sesi Anda).',
+    description: 'Model cepat & hemat terbaru Google AI via API key sesi Anda.',
   },
   {
     id: 'gemini-3.5-flash',
     label: 'Gemini 3.5 Flash',
     provider: 'gemini',
-    providerLabel: 'Gemini API',
+    providerLabel: 'Gemini',
     requiresUserKey: true,
     description: 'Model serba guna terbaru Google AI via API key sesi Anda.',
   },
@@ -407,41 +440,110 @@ export const AI_MODELS: AiModelOption[] = [
     id: 'gemini-4-hydrogen',
     label: 'Gemini 4 Hydrogen',
     provider: 'gemini',
-    providerLabel: 'Gemini API',
+    providerLabel: 'Gemini',
     requiresUserKey: true,
-    description: 'Model Gemini 4 generasi terbaru untuk penalaran cepat via API key sesi Anda.',
+    description: 'Model Gemini generasi terbaru untuk penalaran cepat via API key sesi Anda.',
+  },
+  // ChatGPT / OpenAI
+  {
+    id: 'gpt-4.1-mini',
+    label: 'GPT-4.1 Mini',
+    provider: 'openai',
+    providerLabel: 'ChatGPT',
+    requiresUserKey: true,
+    description: 'ChatGPT cepat & akurat langsung dari API key OpenAI sesi Anda.',
   },
   {
-    id: 'llama-3.3-70b-versatile',
-    label: 'Llama 3.3 70B Versatile',
-    provider: 'groq',
-    providerLabel: 'Groq',
+    id: 'gpt-4.1',
+    label: 'GPT-4.1',
+    provider: 'openai',
+    providerLabel: 'ChatGPT',
     requiresUserKey: true,
-    description: 'Inferensi cepat & ada kuota gratis lewat API key Groq.',
-  },
-  {
-    id: 'meta-llama/llama-3.3-70b-instruct:free',
-    label: 'Llama 3.3 70B (Free)',
-    provider: 'openrouter',
-    providerLabel: 'OpenRouter',
-    requiresUserKey: true,
-    description: 'Model gratis lewat API key OpenRouter sesi Anda.',
-  },
-  {
-    id: 'openai/gpt-4o-mini',
-    label: 'GPT-4o Mini (OR)',
-    provider: 'openrouter',
-    providerLabel: 'OpenRouter',
-    requiresUserKey: true,
-    description: 'Via OpenRouter dengan API key sesi Anda.',
+    description: 'ChatGPT flagship untuk koding & analisis mendalam.',
   },
   {
     id: 'gpt-4o-mini',
     label: 'GPT-4o Mini',
     provider: 'openai',
-    providerLabel: 'OpenAI',
+    providerLabel: 'ChatGPT',
     requiresUserKey: true,
-    description: 'Langsung ke endpoint OpenAI dengan API key sesi Anda.',
+    description: 'ChatGPT ringan & hemat kuota via API key OpenAI.',
+  },
+  // DeepSeek
+  {
+    id: 'deepseek-chat',
+    label: 'DeepSeek V3',
+    provider: 'deepseek',
+    providerLabel: 'DeepSeek',
+    requiresUserKey: true,
+    description: 'DeepSeek resmi cepat & kuat untuk koding dan percakapan harian.',
+  },
+  {
+    id: 'deepseek-reasoner',
+    label: 'DeepSeek R1',
+    provider: 'deepseek',
+    providerLabel: 'DeepSeek',
+    requiresUserKey: true,
+    description: 'Model penalaran mendalam DeepSeek R1 lewat API key DeepSeek Anda.',
+  },
+  // Claude / Anthropic
+  {
+    id: 'claude-sonnet-4-20250514',
+    label: 'Claude Sonnet 4',
+    provider: 'anthropic',
+    providerLabel: 'Claude',
+    requiresUserKey: true,
+    description: 'Claude Sonnet 4 resmi Anthropic untuk penulisan rapi & koding.',
+  },
+  {
+    id: 'claude-3-5-haiku-20241022',
+    label: 'Claude 3.5 Haiku',
+    provider: 'anthropic',
+    providerLabel: 'Claude',
+    requiresUserKey: true,
+    description: 'Claude cepat & responsif lewat API key Anthropic sesi Anda.',
+  },
+  // Groq (Free tier available)
+  {
+    id: 'llama-3.3-70b-versatile',
+    label: 'Llama 3.3 70B',
+    provider: 'groq',
+    providerLabel: 'Groq',
+    requiresUserKey: true,
+    description: 'Inferensi super cepat & ada kuota gratis lewat API key Groq.',
+  },
+  // OpenRouter (1 key for DeepSeek / Claude / ChatGPT / Llama)
+  {
+    id: 'deepseek/deepseek-chat-v3-0324:free',
+    label: 'DeepSeek V3 (Free)',
+    provider: 'openrouter',
+    providerLabel: 'OpenRouter',
+    requiresUserKey: true,
+    description: 'DeepSeek V3 gratis melalui satu API key OpenRouter Anda.',
+  },
+  {
+    id: 'deepseek/deepseek-r1:free',
+    label: 'DeepSeek R1 (Free)',
+    provider: 'openrouter',
+    providerLabel: 'OpenRouter',
+    requiresUserKey: true,
+    description: 'DeepSeek R1 gratis melalui API key OpenRouter Anda.',
+  },
+  {
+    id: 'anthropic/claude-sonnet-4',
+    label: 'Claude Sonnet 4 (OR)',
+    provider: 'openrouter',
+    providerLabel: 'OpenRouter',
+    requiresUserKey: true,
+    description: 'Claude Sonnet 4 lewat API key OpenRouter sesi Anda.',
+  },
+  {
+    id: 'openai/gpt-4.1-mini',
+    label: 'GPT-4.1 Mini (OR)',
+    provider: 'openrouter',
+    providerLabel: 'OpenRouter',
+    requiresUserKey: true,
+    description: 'ChatGPT 4.1 Mini lewat API key OpenRouter sesi Anda.',
   },
 ];
 

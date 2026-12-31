@@ -7,22 +7,86 @@ import path from 'node:path';
 import fs from 'node:fs';
 import tls from 'node:tls';
 import { createServer as createViteServer } from 'vite';
-import { detectJailbreakAttempt, XZURE_SYSTEM_INSTRUCTION } from './src/utils/guardrails.ts';
-import { detectMediaPlatform, isSafePublicUrl } from './src/utils/url.ts';
+import { detectJailbreakAttempt, sanitizeErrorText, XZURE_SYSTEM_INSTRUCTION } from './src/utils/guardrails.ts';
+import { detectMediaPlatform, isSafeMangaImageUrl, isSafePublicUrl } from './src/utils/url.ts';
 import { computeDaysUntil, evaluateSecurityHeaders } from './src/utils/toolbox.ts';
 import {
+  contentRatingsForAge,
+  createSimpleRateLimiter,
+  dedupeAndSortMusicTracks,
+  isAllowedMediaContentType,
+  mapMangaDexChapters,
+  mapMangaDexList,
+  SECURITY_HEADERS,
+  translateTextFree,
+  type MusicTrackItem,
+} from './src/utils/mediaServices.ts';
+import {
+  extractOpenGraphMedia,
+  extractTwitterStatusPath,
+  mapFxTwitterPayload,
+  mapPipedStreamsPayload,
+  mapRedditPostPayload,
+} from './src/utils/mediaExtract.ts';
+import {
+  extractPdfLinksFromHtml,
+  filenameFromUrl,
+  hasPdfMagicHeader,
+  inspectPdfBytes,
+  sanitizePdfFilename,
+} from './src/utils/pdfTools.ts';
+import {
   extractGeminiChatModels,
+  extractYouTubeId,
   getYouTubeThumbUrl,
   parseYouTubeInitialDataHtml,
   pickBestGeminiModelId,
+  sortYouTubeResultsByRelevance,
+  YOUTUBE_SORT_PARAMS,
+  type YouTubeSortMode,
   type YouTubeVideoItem,
 } from './src/utils/youtube.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
+const checkRateLimit = createSimpleRateLimiter(60_000);
 
+app.disable('x-powered-by');
 app.set('trust proxy', true);
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '1mb' }));
+
+// Global security headers (hardened for A+ posture while keeping AI Studio preview iframe working)
+app.use((_req, res, next) => {
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+    res.setHeader(k, v);
+  }
+  next();
+});
+
+// Lightweight per-IP rate limiting on /api/* (stricter tier on proxy & AI routes)
+app.use('/api', (req, res, next) => {
+  const clientIp =
+    String(req.headers['cf-connecting-ip'] || '') ||
+    String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() ||
+    req.ip ||
+    'unknown';
+  const isHeavy =
+    req.path === '/chat' ||
+    req.path === '/manga/translate' ||
+    req.path.startsWith('/media/') ||
+    req.path.startsWith('/pdf/') ||
+    req.path === '/inspect' ||
+    req.path === '/ssl-check';
+  const result = checkRateLimit(`${clientIp}:${isHeavy ? 'heavy' : 'std'}`, isHeavy ? 35 : 160);
+  if (!result.ok) {
+    res.setHeader('Retry-After', String(result.retryAfterSec));
+    res.status(429).json({
+      error: `Terlalu banyak permintaan. Tunggu ${result.retryAfterSec} detik lalu coba lagi.`,
+    });
+    return;
+  }
+  next();
+});
 
 // In-memory shortlink store for local fallback redirects (valid http/https targets only)
 const shortLinks = new Map<string, { url: string; createdAt: number }>();
@@ -36,6 +100,9 @@ function isPrivateIp(ip: string): boolean {
     if (parts[0] === 169 && parts[1] === 254) return true;
     if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
     if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 192 && parts[1] === 0 && parts[2] === 0) return true;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+    if (parts[0] === 198 && (parts[1] === 18 || parts[1] === 19)) return true;
     if (parts[0] >= 224) return true;
     return false;
   }
@@ -76,6 +143,34 @@ async function assertSafeRemoteUrl(raw: string): Promise<URL> {
     throw new Error('Domain tujuan tidak dapat dijangkau.');
   }
   return parsed;
+}
+
+async function fetchSafeManualRedirect(
+  initialUrl: string,
+  init: RequestInit,
+  maxHops = 5
+): Promise<{ resp: globalThis.Response; finalUrl: URL; redirectChain: Array<{ url: string; status: number }> }> {
+  let currentUrl = await assertSafeRemoteUrl(initialUrl);
+  const redirectChain: Array<{ url: string; status: number }> = [];
+  for (let hop = 0; hop < maxHops; hop++) {
+    const resp = await fetch(currentUrl.toString(), {
+      ...init,
+      redirect: 'manual',
+    });
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get('location');
+      if (!loc) {
+        return { resp, finalUrl: currentUrl, redirectChain };
+      }
+      redirectChain.push({ url: currentUrl.toString(), status: resp.status });
+      await resp.body?.cancel().catch(() => {});
+      const nextCandidate = new URL(loc, currentUrl).toString();
+      currentUrl = await assertSafeRemoteUrl(nextCandidate);
+      continue;
+    }
+    return { resp, finalUrl: currentUrl, redirectChain };
+  }
+  throw new Error('Terlalu banyak pengalihan (redirect) pada URL target.');
 }
 
 function getBaseUrl(req: Request): string {
@@ -283,18 +378,16 @@ app.get('/api/ip', async (req: Request, res: Response) => {
   }
 });
 
-// ---------------- INSPECT CODE WEB ----------------
+// ---------------- INSPECT CODE WEB (SSRF-safe manual redirect validation) ----------------
 app.get('/api/inspect', async (req: Request, res: Response) => {
   try {
     const rawUrl = String(req.query.url || '').trim();
-    const parsed = await assertSafeRemoteUrl(rawUrl);
     const startedAt = Date.now();
-    const upstream = await fetch(parsed.toString(), {
+    const { resp: upstream, finalUrl } = await fetchSafeManualRedirect(rawUrl, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; XZTOOLS-Inspector/1.0)',
         Accept: 'text/html,application/xhtml+xml,text/plain,*/*;q=0.8',
       },
-      redirect: 'follow',
       signal: AbortSignal.timeout(12000),
     });
     const elapsedMs = Math.max(1, Date.now() - startedAt);
@@ -309,8 +402,8 @@ app.get('/api/inspect', async (req: Request, res: Response) => {
     });
 
     res.json({
-      url: parsed.toString(),
-      finalUrl: upstream.url || parsed.toString(),
+      url: rawUrl,
+      finalUrl: finalUrl.toString(),
       status: upstream.status,
       elapsedMs,
       sizeBytes: rawBuf.byteLength,
@@ -868,8 +961,88 @@ app.post('/api/media/info', async (req: Request, res: Response) => {
       }
     }
 
-    // For Instagram, YouTube, X, Facebook, Pinterest (and TikTok final fallback): try Cobalt instances
-    const cobaltEndpoints = ['https://api.cobalt.tools/', 'https://cobaltapi.cjs.nz/'];
+    // X / Twitter via FxTwitter public API
+    if (platform === 'twitter') {
+      const status = extractTwitterStatusPath(parsed.toString());
+      if (status) {
+        try {
+          const fx = await fetch(`https://api.fxtwitter.com/${status.user}/status/${status.id}`, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; XZTOOLS/1.0)', Accept: 'application/json' },
+            signal: AbortSignal.timeout(9000),
+          });
+          if (fx.ok) {
+            const mapped = mapFxTwitterPayload(await fx.json());
+            if (mapped) {
+              writeMediaCache(cacheKey, mapped);
+              res.json(mapped);
+              return;
+            }
+          }
+        } catch {
+          // Continue to Cobalt / OpenGraph
+        }
+      }
+    }
+
+    // YouTube via Piped public streams API (returns real MP4 + audio streams)
+    if (platform === 'youtube') {
+      const ytId = extractYouTubeId(parsed.toString());
+      if (ytId) {
+        const pipedHosts = [
+          'https://pipedapi.kavin.rocks',
+          'https://pipedapi.adminforge.de',
+          'https://api.piped.private.coffee',
+        ];
+        for (const host of pipedHosts) {
+          try {
+            const pr = await fetch(`${host}/streams/${encodeURIComponent(ytId)}`, {
+              headers: { 'User-Agent': 'Mozilla/5.0 (compatible; XZTOOLS/1.0)', Accept: 'application/json' },
+              signal: AbortSignal.timeout(8000),
+            });
+            if (pr.ok) {
+              const mapped = mapPipedStreamsPayload(await pr.json(), ytId);
+              if (mapped) {
+                writeMediaCache(cacheKey, mapped);
+                res.json(mapped);
+                return;
+              }
+            }
+          } catch {
+            // Try next Piped host
+          }
+        }
+      }
+    }
+
+    // Reddit public JSON media extractor
+    if (/reddit\.com$/i.test(parsed.hostname)) {
+      try {
+        const jsonUrl = new URL(parsed.toString());
+        if (!jsonUrl.pathname.endsWith('.json')) jsonUrl.pathname = jsonUrl.pathname.replace(/\/+$/, '') + '.json';
+        jsonUrl.searchParams.set('raw_json', '1');
+        const rr = await fetch(jsonUrl.toString(), {
+          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; XZTOOLS/1.0)', Accept: 'application/json' },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (rr.ok) {
+          const mapped = mapRedditPostPayload(await rr.json());
+          if (mapped) {
+            writeMediaCache(cacheKey, mapped);
+            res.json(mapped);
+            return;
+          }
+        }
+      } catch {
+        // Continue to Cobalt / OpenGraph
+      }
+    }
+
+    // For Instagram, YouTube, X, Facebook, Pinterest, Threads (and TikTok final fallback): try Cobalt instances
+    const cobaltEndpoints = [
+      'https://api.cobalt.tools/',
+      'https://cobaltapi.cjs.nz/',
+      'https://cobalt-backend.canine.tools/',
+    ];
     for (const ep of cobaltEndpoints) {
       try {
         const resp = await fetch(ep, {
@@ -883,13 +1056,14 @@ app.post('/api/media/info', async (req: Request, res: Response) => {
             videoQuality: '1080',
             downloadMode: 'auto',
           }),
-          signal: AbortSignal.timeout(9000),
+          signal: AbortSignal.timeout(8500),
         });
         if (resp.ok) {
           const payload = (await resp.json()) as {
             status?: string;
             url?: string;
             filename?: string;
+            picker?: Array<{ type?: string; url?: string; thumb?: string }>;
           };
           if (payload.url && (payload.status === 'tunnel' || payload.status === 'redirect')) {
             const out = {
@@ -913,19 +1087,83 @@ app.post('/api/media/info', async (req: Request, res: Response) => {
             res.json(out);
             return;
           }
+          if (payload.status === 'picker' && Array.isArray(payload.picker) && payload.picker.length) {
+            const formats: MediaFormatOption[] = payload.picker
+              .filter((p) => p.url && isSafePublicUrl(p.url))
+              .slice(0, 8)
+              .map((p, i) => ({
+                id: `picker-${i}`,
+                label: p.type === 'photo' ? `Foto ${i + 1} HD` : `Video ${i + 1} HD`,
+                sublabel: 'Multi-slide dari tautan asli',
+                ext: p.type === 'photo' ? 'bin' : 'mp4',
+                qualityTag: p.type === 'photo' ? 'direct' : 'no-wm-hd',
+                url: String(p.url),
+              }));
+            if (formats.length) {
+              const out = {
+                platform,
+                title: `Media ${platform.toUpperCase()} (${formats.length} item)`,
+                author: parsed.hostname,
+                thumbnail: payload.picker[0]?.thumb || null,
+                formats,
+                provider: 'cobalt-picker',
+              };
+              writeMediaCache(cacheKey, out);
+              res.json(out);
+              return;
+            }
+          }
         }
       } catch {
         // Continue to next instance
       }
     }
 
+    // Final public OpenGraph metadata fallback (safe manual redirect + 1 MB HTML cap)
+    try {
+      const { resp: ogResp, finalUrl } = await fetchSafeManualRedirect(parsed.toString(), {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; facebookexternalhit/1.1)',
+          Accept: 'text/html;q=0.9,*/*;q=0.5',
+        },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (ogResp.ok && ogResp.body) {
+        const reader = ogResp.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let readLen = 0;
+        while (readLen < 512 * 1024) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          readLen += value.byteLength;
+        }
+        await reader.cancel().catch(() => {});
+        const merged = new Uint8Array(readLen);
+        let pos = 0;
+        for (const c of chunks) {
+          merged.set(c, pos);
+          pos += c.byteLength;
+        }
+        const html = new TextDecoder('utf-8', { fatal: false }).decode(merged);
+        const og = extractOpenGraphMedia(html, finalUrl.toString(), platform);
+        if (og) {
+          writeMediaCache(cacheKey, og);
+          res.json(og);
+          return;
+        }
+      }
+    } catch {
+      // Fall through to honest error
+    }
+
     res.status(502).json({
-      retryClient: platform === 'tiktok',
-      error: `Platform ${platform === 'unknown' ? parsed.hostname : platform.toUpperCase()} saat ini membatasi ekstraksi otomatis dari server cloud ini. Coba tautan TikTok publik atau tautan langsung ke file .mp4 / .mp3.`,
+      retryClient: platform === 'tiktok' || platform === 'twitter',
+      error: `Platform ${platform === 'unknown' ? parsed.hostname : platform.toUpperCase()} saat ini membatasi ekstraksi otomatis dari server cloud ini. Coba tautan publik TikTok, X/Twitter, Reddit, YouTube, atau tautan langsung ke file .mp4 / .mp3 / gambar.`,
     });
   } catch (err) {
     res.status(400).json({
-      error: err instanceof Error ? err.message : 'Gagal membaca informasi media.',
+      error: sanitizeErrorText(err instanceof Error ? err.message : 'Gagal membaca informasi media.'),
     });
   }
 });
@@ -934,13 +1172,10 @@ app.get('/api/media/download', async (req: Request, res: Response) => {
   try {
     const rawUrl = String(req.query.url || '').trim();
     const rawName = String(req.query.name || 'xztools-media').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64);
-    const parsed = await assertSafeRemoteUrl(rawUrl);
-
-    const upstream = await fetch(parsed.toString(), {
+    const { resp: upstream } = await fetchSafeManualRedirect(rawUrl, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; XZTOOLS/1.0)',
       },
-      redirect: 'follow',
       signal: AbortSignal.timeout(25000),
     });
 
@@ -950,6 +1185,10 @@ app.get('/api/media/download', async (req: Request, res: Response) => {
     }
 
     const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+    if (!isAllowedMediaContentType(contentType)) {
+      res.status(415).json({ error: 'Sumber tidak mengembalikan file media yang diizinkan (bukan video/audio/gambar).' });
+      return;
+    }
     const contentLength = upstream.headers.get('content-length');
     const maxAllowedBytes = 120 * 1024 * 1024; // 120 MB safety cap
     if (contentLength && Number(contentLength) > maxAllowedBytes) {
@@ -960,6 +1199,7 @@ app.get('/api/media/download', async (req: Request, res: Response) => {
     res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Disposition', `attachment; filename="${rawName}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
     if (contentLength) {
       res.setHeader('Content-Length', contentLength);
     }
@@ -989,52 +1229,315 @@ app.get('/api/media/download', async (req: Request, res: Response) => {
   }
 });
 
-// ---------------- STREAM (YOUTUBE SEARCH, NO API KEY NEEDED) ----------------
+// ---------------- PDF STUDIO (PUBLIC ONLY — NO DRM / AUTH / PASSWORD BYPASS) ----------------
+app.get('/api/pdf/scan', async (req: Request, res: Response) => {
+  try {
+    const rawUrl = String(req.query.url || '').trim();
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Masukkan URL PDF atau halaman web publik.' });
+      return;
+    }
+
+    const { resp: upstream, finalUrl: finalUrlObj } = await fetchSafeManualRedirect(rawUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; XZTOOLS/1.0)',
+        Accept: 'application/pdf, text/html;q=0.9, */*;q=0.5',
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+    const finalUrl = finalUrlObj.toString();
+
+    if (upstream.status === 401 || upstream.status === 403) {
+      res.json({
+        kind: 'locked',
+        url: finalUrl,
+        status: upstream.status,
+        reason:
+          'Dokumen ini memerlukan login, izin pemilik, atau berada di balik paywall. XZTOOLS tidak melewati kunci akses atau DRM tanpa izin resmi.',
+      });
+      return;
+    }
+
+    if (!upstream.ok || !upstream.body) {
+      res.status(502).json({ error: `Server sumber merespons status ${upstream.status}.` });
+      return;
+    }
+
+    const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+    const contentLength = Number(upstream.headers.get('content-length') || 0);
+
+    // Direct PDF detection (content-type or .pdf URL with magic bytes check)
+    if (contentType.includes('application/pdf') || /\.pdf(\?|$)/i.test(finalUrl)) {
+      const maxInspectBytes = 2 * 1024 * 1024;
+      const reader = upstream.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (total < maxInspectBytes) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        total += value.byteLength;
+      }
+      await reader.cancel().catch(() => {});
+
+      const merged = new Uint8Array(Math.min(total, maxInspectBytes));
+      let pos = 0;
+      for (const c of chunks) {
+        const take = Math.min(c.byteLength, merged.byteLength - pos);
+        if (take <= 0) break;
+        merged.set(c.subarray(0, take), pos);
+        pos += take;
+      }
+
+      if (hasPdfMagicHeader(merged)) {
+        const info = inspectPdfBytes(merged);
+        res.json({
+          kind: 'pdf',
+          url: finalUrl,
+          filename: filenameFromUrl(finalUrl),
+          sizeBytes: contentLength > 0 ? contentLength : total,
+          truncatedSample: contentLength > maxInspectBytes,
+          locked: info.isEncrypted,
+          lockedReason: info.isEncrypted
+            ? 'PDF ini terenkripsi password (/Encrypt). Anda tetap memerlukan password resmi dari pemilik dokumen untuk membukanya.'
+            : null,
+          pdfVersion: info.pdfVersion,
+          pageCountEstimate: info.pageCountEstimate,
+          hasJavaScript: info.hasJavaScript,
+          hasLaunchAction: info.hasLaunchAction,
+          hasForms: info.hasForms,
+          title: info.title,
+          author: info.author,
+        });
+        return;
+      }
+    }
+
+    // HTML webpage PDF link extractor (publicly linked PDFs only, max 2 MB)
+    const maxHtmlBytes = 2 * 1024 * 1024;
+    const reader = upstream.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let readBytes = 0;
+    while (readBytes < maxHtmlBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      readBytes += value.byteLength;
+    }
+    await reader.cancel().catch(() => {});
+    const mergedHtml = new Uint8Array(readBytes);
+    let offset = 0;
+    for (const c of chunks) {
+      mergedHtml.set(c, offset);
+      offset += c.byteLength;
+    }
+    const html = new TextDecoder('utf-8', { fatal: false }).decode(mergedHtml);
+    const links = extractPdfLinksFromHtml(html, finalUrl, 40);
+
+    res.json({
+      kind: 'page',
+      url: finalUrl,
+      count: links.length,
+      items: links,
+      note:
+        links.length === 0
+          ? 'Tidak ditemukan tautan PDF publik langsung di halaman ini. Beberapa situs memakai viewer terproteksi login/DRM yang tidak dapat diekstrak.'
+          : undefined,
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: sanitizeErrorText(err instanceof Error ? err.message : 'Gagal memindai tautan PDF.'),
+    });
+  }
+});
+
+app.get('/api/pdf/download', async (req: Request, res: Response) => {
+  try {
+    const rawUrl = String(req.query.url || '').trim();
+    const requestedName = String(req.query.name || '').trim();
+    if (!rawUrl) {
+      res.status(400).json({ error: 'URL PDF wajib diisi.' });
+      return;
+    }
+
+    const { resp: upstream, finalUrl: finalUrlObj } = await fetchSafeManualRedirect(rawUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; XZTOOLS/1.0)',
+        Accept: 'application/pdf, */*;q=0.5',
+      },
+      signal: AbortSignal.timeout(25000),
+    });
+    const finalUrl = finalUrlObj.toString();
+
+    if (upstream.status === 401 || upstream.status === 403) {
+      res.status(403).json({
+        error: 'Dokumen ini memerlukan login, izin pemilik, atau paywall (tidak dapat diunduh tanpa akses resmi).',
+      });
+      return;
+    }
+
+    if (!upstream.ok || !upstream.body) {
+      res.status(502).json({ error: 'File PDF gagal diambil dari server asal.' });
+      return;
+    }
+
+    const maxAllowedBytes = 50 * 1024 * 1024; // 50 MB safety cap
+    const contentLength = Number(upstream.headers.get('content-length') || 0);
+    if (contentLength > maxAllowedBytes) {
+      res.status(413).json({ error: 'Ukuran PDF melebihi batas unduh proxy 50 MB.' });
+      return;
+    }
+
+    const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+    const reader = upstream.body.getReader();
+    const first = await reader.read();
+    if (first.done || !first.value) {
+      res.status(502).json({ error: 'Respons dari server sumber kosong.' });
+      return;
+    }
+
+    const looksPdf = contentType.includes('application/pdf') || hasPdfMagicHeader(first.value);
+    if (!looksPdf) {
+      await reader.cancel().catch(() => {});
+      res.status(415).json({
+        error: 'URL tujuan tidak mengembalikan file PDF publik (kemungkinan halaman login, HTML, atau proteksi akses).',
+      });
+      return;
+    }
+
+    const safeName = sanitizePdfFilename(requestedName || filenameFromUrl(finalUrl));
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+    if (contentLength > 0) {
+      res.setHeader('Content-Length', String(contentLength));
+    }
+
+    let streamed = first.value.byteLength;
+    res.write(Buffer.from(first.value));
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      streamed += value.byteLength;
+      if (streamed > maxAllowedBytes) {
+        await reader.cancel();
+        res.destroy();
+        return;
+      }
+      if (!res.write(Buffer.from(value))) {
+        await new Promise<void>((resolve) => res.once('drain', resolve));
+      }
+    }
+    res.end();
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(400).json({
+        error: sanitizeErrorText(err instanceof Error ? err.message : 'Unduhan PDF gagal.'),
+      });
+    }
+  }
+});
+
+// ---------------- STREAM (YOUTUBE SEARCH — ACCURATE, UP TO 36 RESULTS, MULTI-FALLBACK) ----------------
 const ytSearchCache = new Map<string, { ts: number; items: YouTubeVideoItem[] }>();
 const YT_CACHE_TTL_MS = 10 * 60 * 1000;
 
 app.get('/api/youtube/search', async (req: Request, res: Response) => {
   try {
     const q = String(req.query.q || 'trending indonesia').trim().slice(0, 120) || 'trending indonesia';
-    const cacheKey = q.toLowerCase();
+    const rawSort = String(req.query.sort || 'relevance').toLowerCase();
+    const sortMode: YouTubeSortMode =
+      rawSort === 'date' || rawSort === 'views' || rawSort === 'long' || rawSort === 'live'
+        ? rawSort
+        : 'relevance';
+    const cacheKey = `${sortMode}::${q.toLowerCase()}`;
     const hit = ytSearchCache.get(cacheKey);
     if (hit && Date.now() - hit.ts < YT_CACHE_TTL_MS) {
-      res.json({ query: q, items: hit.items, cached: true });
+      res.json({ query: q, sort: sortMode, items: hit.items, cached: true });
       return;
     }
 
     let items: YouTubeVideoItem[] = [];
 
-    // Primary: YouTube HTML search results (ytInitialData)
+    // Primary: YouTube HTML primary search results (ytInitialData) with optional sort param
     try {
+      const sp = YOUTUBE_SORT_PARAMS[sortMode];
+      const spPart = sp ? `&sp=${sp}` : '';
       const ytResp = await fetch(
-        `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&hl=id&gl=ID`,
+        `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}${spPart}&hl=id&gl=ID`,
         {
           headers: {
             'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
             'Accept-Language': 'id-ID,id;q=0.9,en;q=0.8',
             Accept: 'text/html,application/xhtml+xml',
           },
-          signal: AbortSignal.timeout(9000),
+          signal: AbortSignal.timeout(9500),
         }
       );
       if (ytResp.ok) {
         const html = await ytResp.text();
-        items = parseYouTubeInitialDataHtml(html);
+        items = sortYouTubeResultsByRelevance(q, parseYouTubeInitialDataHtml(html, 36), sortMode);
       }
     } catch {
-      // Fallback to Piped instances below
+      // Fallback below
     }
 
-    // Fallback: public Piped API instances
+    // Fallback 1: Invidious public API
+    if (!items.length) {
+      const invidiousHosts = ['https://inv.nadeko.net', 'https://invidious.nerdvpn.de'];
+      for (const base of invidiousHosts) {
+        try {
+          const r = await fetch(
+            `${base}/api/v1/search?q=${encodeURIComponent(q)}&type=video&sort_by=${
+              sortMode === 'date' ? 'date' : sortMode === 'views' ? 'views' : 'relevance'
+            }`,
+            { signal: AbortSignal.timeout(6500) }
+          );
+          if (!r.ok) continue;
+          const arr = (await r.json()) as Array<{
+            videoId?: string;
+            title?: string;
+            author?: string;
+            lengthSeconds?: number;
+            viewCountText?: string;
+            viewCount?: number;
+            publishedText?: string;
+          }>;
+          if (!Array.isArray(arr)) continue;
+          const mapped: YouTubeVideoItem[] = [];
+          for (const it of arr) {
+            if (!it.videoId || !/^[A-Za-z0-9_-]{11}$/.test(it.videoId) || !it.title) continue;
+            const sec = Number(it.lengthSeconds || 0);
+            mapped.push({
+              id: it.videoId,
+              title: it.title,
+              channel: it.author || 'YouTube',
+              duration: sec > 0 ? `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}` : '',
+              views: it.viewCountText || (it.viewCount ? `${it.viewCount.toLocaleString('id-ID')} x ditonton` : ''),
+              published: it.publishedText || '',
+              thumbnail: getYouTubeThumbUrl(it.videoId),
+            });
+          }
+          if (mapped.length) {
+            items = sortYouTubeResultsByRelevance(q, mapped.slice(0, 36), sortMode);
+            break;
+          }
+        } catch {
+          // Try next host
+        }
+      }
+    }
+
+    // Fallback 2: public Piped API instances
     if (!items.length) {
       const pipedInstances = ['https://pipedapi.kavin.rocks', 'https://pipedapi.adminforge.de'];
       for (const base of pipedInstances) {
         try {
           const r = await fetch(
             `${base}/search?q=${encodeURIComponent(q)}&filter=videos`,
-            { signal: AbortSignal.timeout(7000) }
+            { signal: AbortSignal.timeout(6500) }
           );
           if (!r.ok) continue;
           const j = (await r.json()) as {
@@ -1057,7 +1560,7 @@ app.get('/api/youtube/search', async (req: Request, res: Response) => {
             const dur =
               sec > 0
                 ? `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`
-                : 'LIVE';
+                : '';
             mapped.push({
               id,
               title: it.title,
@@ -1069,7 +1572,7 @@ app.get('/api/youtube/search', async (req: Request, res: Response) => {
             });
           }
           if (mapped.length) {
-            items = mapped.slice(0, 24);
+            items = sortYouTubeResultsByRelevance(q, mapped.slice(0, 36), sortMode);
             break;
           }
         } catch {
@@ -1079,17 +1582,419 @@ app.get('/api/youtube/search', async (req: Request, res: Response) => {
     }
 
     if (items.length) {
-      if (ytSearchCache.size > 120) {
+      if (ytSearchCache.size > 150) {
         const oldest = ytSearchCache.keys().next().value;
         if (oldest) ytSearchCache.delete(oldest);
       }
       ytSearchCache.set(cacheKey, { ts: Date.now(), items });
     }
 
-    res.json({ query: q, items });
+    res.json({ query: q, sort: sortMode, items });
   } catch (err) {
     res.status(502).json({
       error: err instanceof Error ? err.message : 'Gagal memuat daftar video YouTube.',
+      items: [],
+    });
+  }
+});
+
+// ---------------- KOMIK / MANGA / MANHWA (MANGADEX + AUTO-TRANSLATE ID/EN) ----------------
+const MANGADEX_BASE = 'https://api.mangadex.org';
+
+app.get('/api/manga/search', async (req: Request, res: Response) => {
+  try {
+    const q = String(req.query.q || '').trim().slice(0, 120);
+    const lang: 'id' | 'en' = String(req.query.lang || 'id') === 'en' ? 'en' : 'id';
+    const typeFilter = String(req.query.type || 'all').toLowerCase();
+    const sort = String(req.query.sort || 'followedCount');
+    const offset = Math.max(0, Math.min(2000, Number(req.query.offset) || 0));
+    const maxAge = req.query.maxAge !== undefined ? Number(req.query.maxAge) : 17;
+    const ratings = contentRatingsForAge(maxAge);
+
+    const params = new URLSearchParams();
+    params.set('limit', '24');
+    params.set('offset', String(offset));
+    params.append('includes[]', 'cover_art');
+    for (const r of ratings) {
+      params.append('contentRating[]', r);
+    }
+    if (q) {
+      params.set('title', q);
+    }
+    if (typeFilter === 'manhwa') params.append('originalLanguage[]', 'ko');
+    else if (typeFilter === 'manga') params.append('originalLanguage[]', 'ja');
+    else if (typeFilter === 'manhua') {
+      params.append('originalLanguage[]', 'zh');
+      params.append('originalLanguage[]', 'zh-hk');
+    }
+
+    if (sort === 'latestUploadedChapter' || sort === 'latest') params.set('order[latestUploadedChapter]', 'desc');
+    else if (sort === 'rating') params.set('order[rating]', 'desc');
+    else params.set('order[followedCount]', 'desc');
+
+    const resp = await fetch(`${MANGADEX_BASE}/manga?${params.toString()}`, {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'XZTOOLS-Reader/1.0 (https://xztools.app)',
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) {
+      res.status(502).json({ error: 'Katalog komik MangaDex sedang sibuk. Coba beberapa saat lagi.' });
+      return;
+    }
+    const json = (await resp.json()) as { data?: unknown[]; total?: number };
+    const items = mapMangaDexList(Array.isArray(json.data) ? json.data : [], lang);
+    res.json({ items, total: Number(json.total || items.length), offset, lang, ratings });
+  } catch (err) {
+    res.status(502).json({
+      error: sanitizeErrorText(err instanceof Error ? err.message : 'Gagal memuat daftar komik/manhwa.'),
+      items: [],
+    });
+  }
+});
+
+app.get('/api/manga/:id/chapters', async (req: Request, res: Response) => {
+  try {
+    const mangaId = String(req.params.id || '').trim();
+    if (!/^[a-f0-9-]{20,64}$/i.test(mangaId)) {
+      res.status(400).json({ error: 'ID komik tidak valid.' });
+      return;
+    }
+    const lang: 'id' | 'en' = String(req.query.lang || 'id') === 'en' ? 'en' : 'id';
+    const maxAge = req.query.maxAge !== undefined ? Number(req.query.maxAge) : 17;
+    const ratings = contentRatingsForAge(maxAge);
+    const fetchLangFeed = async (feedLang: 'id' | 'en') => {
+      const p = new URLSearchParams();
+      p.set('limit', '100');
+      p.append('translatedLanguage[]', feedLang);
+      p.append('includes[]', 'scanlation_group');
+      p.set('order[chapter]', 'desc');
+      for (const r of ratings) p.append('contentRating[]', r);
+      const r = await fetch(`${MANGADEX_BASE}/manga/${encodeURIComponent(mangaId)}/feed?${p.toString()}`, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'XZTOOLS-Reader/1.0 (https://xztools.app)',
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!r.ok) return [];
+      const j = (await r.json()) as { data?: unknown[] };
+      return Array.isArray(j.data) ? j.data : [];
+    };
+
+    const primaryRaw = await fetchLangFeed(lang);
+    let chapters = mapMangaDexChapters(primaryRaw, lang);
+    let usedFallback = false;
+
+    // Auto-fallback to English (or ID if user requested EN) when requested language has 0 chapters
+    if (!chapters.length) {
+      const fallbackLang: 'id' | 'en' = lang === 'id' ? 'en' : 'id';
+      const fallbackRaw = await fetchLangFeed(fallbackLang);
+      chapters = mapMangaDexChapters(fallbackRaw, lang);
+      usedFallback = chapters.length > 0;
+    }
+
+    res.json({ mangaId, requestedLang: lang, usedFallback, fallbackUsed: usedFallback, chapters });
+  } catch (err) {
+    res.status(502).json({
+      error: sanitizeErrorText(err instanceof Error ? err.message : 'Gagal memuat daftar chapter.'),
+      chapters: [],
+    });
+  }
+});
+
+app.get('/api/manga/chapter/:chapterId', async (req: Request, res: Response) => {
+  try {
+    const chapterId = String(req.params.chapterId || '').trim();
+    if (!/^[a-f0-9-]{20,64}$/i.test(chapterId)) {
+      res.status(400).json({ error: 'ID chapter tidak valid.' });
+      return;
+    }
+    const resp = await fetch(`${MANGADEX_BASE}/at-home/server/${encodeURIComponent(chapterId)}`, {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'XZTOOLS-Reader/1.0 (https://xztools.app)',
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) {
+      res.status(502).json({ error: 'Halaman chapter sedang tidak dapat diakses.' });
+      return;
+    }
+    const json = (await resp.json()) as {
+      baseUrl?: string;
+      chapter?: { hash?: string; data?: string[]; dataSaver?: string[] };
+    };
+    const baseUrl = String(json.baseUrl || '').replace(/\/+$/, '');
+    const hash = json.chapter?.hash || '';
+    const files = json.chapter?.dataSaver?.length ? json.chapter.dataSaver : json.chapter?.data || [];
+    const folder = json.chapter?.dataSaver?.length ? 'data-saver' : 'data';
+
+    if (!baseUrl || !hash || !files.length) {
+      res.status(404).json({ error: 'Tidak ada halaman gambar pada chapter ini.' });
+      return;
+    }
+
+    const pages = files
+      .map((f) => `${baseUrl}/${folder}/${hash}/${f}`)
+      .filter((u) => Boolean(isSafeMangaImageUrl(u)))
+      .map((u) => `/api/manga/image?url=${encodeURIComponent(u)}`);
+
+    res.json({ chapterId, pages });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal memuat halaman komik.',
+      pages: [],
+    });
+  }
+});
+
+// Strict allowlisted image proxy (ONLY *.mangadex.org / *.mangadex.network)
+app.get('/api/manga/image', async (req: Request, res: Response) => {
+  try {
+    const rawUrl = String(req.query.url || '').trim();
+    const safe = isSafeMangaImageUrl(rawUrl);
+    if (!safe) {
+      res.status(403).json({ error: 'URL gambar tidak diizinkan.' });
+      return;
+    }
+    const upstream = await fetch(safe.toString(), {
+      headers: {
+        Referer: 'https://mangadex.org/',
+        'User-Agent': 'XZTOOLS-Reader/1.0 (https://xztools.app)',
+      },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!upstream.ok || !upstream.body) {
+      res.status(502).end();
+      return;
+    }
+    const ct = upstream.headers.get('content-type') || 'image/jpeg';
+    if (!ct.startsWith('image/')) {
+      res.status(400).end();
+      return;
+    }
+    res.setHeader('Content-Type', ct);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    res.send(buf);
+  } catch {
+    res.status(502).end();
+  }
+});
+
+// Free Live Translation (EN <-> ID) for Manga Titles, Synopses & Dialog Helper
+app.post('/api/manga/translate', async (req: Request, res: Response) => {
+  try {
+    const text = String(req.body?.text || '').trim();
+    const targetLang: 'id' | 'en' = String(req.body?.targetLang || 'id') === 'en' ? 'en' : 'id';
+    const rawSrc = String(req.body?.sourceLang || 'auto');
+    const sourceLang = (
+      ['auto', 'en', 'id', 'ja', 'ko', 'zh'].includes(rawSrc) ? rawSrc : 'auto'
+    ) as 'auto' | 'en' | 'id' | 'ja' | 'ko' | 'zh';
+    if (!text) {
+      res.status(400).json({ error: 'Teks untuk diterjemahkan kosong.' });
+      return;
+    }
+    const result = await translateTextFree(text, targetLang, sourceLang);
+    res.json({ ...result, targetLang });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menerjemahkan teks.' });
+  }
+});
+
+// ---------------- MUSIK (TRENDING CHARTS & ACCURATE SEARCH — FREE, ZERO API KEY) ----------------
+const musicCache = new Map<string, { ts: number; items: MusicTrackItem[] }>();
+const MUSIC_CACHE_TTL_MS = 10 * 60 * 1000;
+
+app.get('/api/music/trending', async (req: Request, res: Response) => {
+  try {
+    const region = String(req.query.region || 'id') === 'global' ? 'global' : 'id';
+    const cacheKey = `trending::${region}`;
+    const hit = musicCache.get(cacheKey);
+    if (hit && Date.now() - hit.ts < MUSIC_CACHE_TTL_MS) {
+      res.json({ region, items: hit.items, cached: true });
+      return;
+    }
+
+    let items: MusicTrackItem[] = [];
+
+    // Primary: Deezer Top Charts (crisp covers, accurate durations & MP3 previews)
+    try {
+      const dzResp = await fetch('https://api.deezer.com/chart/0/tracks?limit=25', {
+        signal: AbortSignal.timeout(7000),
+      });
+      if (dzResp.ok && region === 'global') {
+        const dz = (await dzResp.json()) as {
+          data?: Array<{
+            id?: number;
+            title?: string;
+            duration?: number;
+            preview?: string;
+            artist?: { name?: string };
+            album?: { title?: string; cover_medium?: string; cover_big?: string };
+          }>;
+        };
+        items = (dz.data || [])
+          .filter((t) => t.title && t.artist?.name)
+          .map((t) => ({
+            id: `dz-${t.id}`,
+            title: String(t.title),
+            artist: String(t.artist?.name || 'Unknown'),
+            album: String(t.album?.title || ''),
+            durationSec: Number(t.duration || 0),
+            coverUrl: String(t.album?.cover_big || t.album?.cover_medium || ''),
+            previewUrl: t.preview || null,
+            source: 'deezer' as const,
+            ytQuery: `${t.title} ${t.artist?.name} official audio`,
+          }));
+      }
+    } catch {
+      // Fall through to Apple iTunes RSS
+    }
+
+    // Apple iTunes RSS Top Songs (best for Indonesia Trending!)
+    if (!items.length) {
+      const cc = region === 'id' ? 'id' : 'us';
+      const rssResp = await fetch(
+        `https://rss.applemarketingtools.com/api/v2/${cc}/music/most-played/25/songs.json`,
+        { signal: AbortSignal.timeout(7000) }
+      );
+      if (rssResp.ok) {
+        const rss = (await rssResp.json()) as {
+          feed?: {
+            results?: Array<{
+              id?: string;
+              name?: string;
+              artistName?: string;
+              artworkUrl100?: string;
+            }>;
+          };
+        };
+        items = (rss.feed?.results || [])
+          .filter((r) => r.name && r.artistName)
+          .map((r) => ({
+            id: `it-${r.id}`,
+            title: String(r.name),
+            artist: String(r.artistName),
+            album: region === 'id' ? 'Trending Indonesia' : 'Trending Global',
+            durationSec: 0,
+            coverUrl: String(r.artworkUrl100 || '').replace('100x100bb', '400x400bb'),
+            previewUrl: null,
+            source: 'itunes' as const,
+            ytQuery: `${r.name} ${r.artistName} official audio`,
+          }));
+      }
+    }
+
+    if (items.length) {
+      musicCache.set(cacheKey, { ts: Date.now(), items });
+    }
+    res.json({ region, items });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal memuat tangga lagu trending.',
+      items: [],
+    });
+  }
+});
+
+app.get('/api/music/search', async (req: Request, res: Response) => {
+  try {
+    const q = String(req.query.q || '').trim().slice(0, 120);
+    if (!q) {
+      res.json({ query: '', items: [] });
+      return;
+    }
+    const cacheKey = `search::${q.toLowerCase()}`;
+    const hit = musicCache.get(cacheKey);
+    if (hit && Date.now() - hit.ts < MUSIC_CACHE_TTL_MS) {
+      res.json({ query: q, items: hit.items, cached: true });
+      return;
+    }
+
+    const [dzRes, itRes] = await Promise.allSettled([
+      fetch(`https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=18`, {
+        signal: AbortSignal.timeout(7000),
+      }),
+      fetch(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=18&country=ID`,
+        { signal: AbortSignal.timeout(7000) }
+      ),
+    ]);
+
+    const collected: MusicTrackItem[] = [];
+    if (dzRes.status === 'fulfilled' && dzRes.value.ok) {
+      const dz = (await dzRes.value.json()) as {
+        data?: Array<{
+          id?: number;
+          title?: string;
+          duration?: number;
+          preview?: string;
+          artist?: { name?: string };
+          album?: { title?: string; cover_medium?: string; cover_big?: string };
+        }>;
+      };
+      for (const t of dz.data || []) {
+        if (!t.title || !t.artist?.name) continue;
+        collected.push({
+          id: `dz-${t.id}`,
+          title: t.title,
+          artist: t.artist.name,
+          album: t.album?.title || '',
+          durationSec: Number(t.duration || 0),
+          coverUrl: t.album?.cover_big || t.album?.cover_medium || '',
+          previewUrl: t.preview || null,
+          source: 'deezer',
+          ytQuery: `${t.title} ${t.artist.name} official audio`,
+        });
+      }
+    }
+
+    if (itRes.status === 'fulfilled' && itRes.value.ok) {
+      const it = (await itRes.value.json()) as {
+        results?: Array<{
+          trackId?: number;
+          trackName?: string;
+          artistName?: string;
+          collectionName?: string;
+          trackTimeMillis?: number;
+          artworkUrl100?: string;
+          previewUrl?: string;
+        }>;
+      };
+      for (const r of it.results || []) {
+        if (!r.trackName || !r.artistName) continue;
+        collected.push({
+          id: `it-${r.trackId}`,
+          title: r.trackName,
+          artist: r.artistName,
+          album: r.collectionName || '',
+          durationSec: Math.round(Number(r.trackTimeMillis || 0) / 1000),
+          coverUrl: String(r.artworkUrl100 || '').replace('100x100bb', '400x400bb'),
+          previewUrl: r.previewUrl || null,
+          source: 'itunes',
+          ytQuery: `${r.trackName} ${r.artistName} official audio`,
+        });
+      }
+    }
+
+    const items = dedupeAndSortMusicTracks(collected).slice(0, 28);
+    if (items.length) {
+      if (musicCache.size > 150) {
+        const oldest = musicCache.keys().next().value;
+        if (oldest) musicCache.delete(oldest);
+      }
+      musicCache.set(cacheKey, { ts: Date.now(), items });
+    }
+    res.json({ query: q, items });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal mencari lagu.',
       items: [],
     });
   }
@@ -1259,11 +2164,61 @@ app.post('/api/chat', async (req: Request, res: Response) => {
       return;
     }
 
-    // External user-keyed providers (keys are session-only, never stored or logged)
+    // Anthropic / Claude Messages API
+    if (provider === 'anthropic') {
+      if (!sessionApiKey) {
+        res.status(400).json({
+          error: 'Masukkan API key Claude (Anthropic) di menu Model & API Key untuk menggunakan model ini.',
+        });
+        return;
+      }
+      const upstreamResp = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': sessionApiKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 2048,
+          system: XZURE_SYSTEM_INSTRUCTION,
+          messages: [
+            ...sanitizedHistory.map((m) => ({ role: m.role, content: m.content })),
+            { role: 'user', content: userMessage },
+          ],
+        }),
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!upstreamResp.ok) {
+        const errBody = await upstreamResp.text().catch(() => '');
+        res.status(upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502).json({
+          error: `Gagal memanggil Claude (${upstreamResp.status}). Periksa API key Anthropic dan model Anda.${errBody ? ` Detail: ${sanitizeErrorText(errBody, sessionApiKey)}` : ''}`,
+        });
+        return;
+      }
+      const antJson = (await upstreamResp.json().catch(() => ({}))) as {
+        content?: Array<{ type?: string; text?: string }>;
+      };
+      const reply = antJson.content
+        ?.filter((c) => c.type === 'text' && typeof c.text === 'string')
+        .map((c) => c.text)
+        .join('')
+        .trim();
+      if (!reply) {
+        res.status(502).json({ error: 'Claude mengembalikan balasan kosong.' });
+        return;
+      }
+      res.json({ reply, modelUsed: `claude:${model}` });
+      return;
+    }
+
+    // External user-keyed OpenAI-compatible providers (DeepSeek, OpenAI, Groq, OpenRouter)
     const providerMap: Record<string, string> = {
       openrouter: 'https://openrouter.ai/api/v1/chat/completions',
       groq: 'https://api.groq.com/openai/v1/chat/completions',
       openai: 'https://api.openai.com/v1/chat/completions',
+      deepseek: 'https://api.deepseek.com/chat/completions',
     };
 
     const endpoint = providerMap[provider];
@@ -1273,7 +2228,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     }
     if (!sessionApiKey) {
       res.status(400).json({
-        error: `Masukkan API key ${provider.toUpperCase()} di menu titik 3 kiri atas untuk menggunakan model ini.`,
+        error: `Masukkan API key ${provider.toUpperCase()} di menu Model & API Key untuk menggunakan model ini.`,
       });
       return;
     }
@@ -1292,13 +2247,13 @@ app.post('/api/chat', async (req: Request, res: Response) => {
           { role: 'user', content: userMessage },
         ],
       }),
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(30000),
     });
 
     if (!upstreamResp.ok) {
       const errBody = await upstreamResp.text().catch(() => '');
       res.status(upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502).json({
-        error: `Gagal memanggil ${provider.toUpperCase()} (${upstreamResp.status}). Periksa kembali API key dan nama model Anda.${errBody ? ` Detail: ${errBody.slice(0, 160)}` : ''}`,
+        error: `Gagal memanggil ${provider.toUpperCase()} (${upstreamResp.status}). Periksa kembali API key dan nama model Anda.${errBody ? ` Detail: ${sanitizeErrorText(errBody, sessionApiKey)}` : ''}`,
       });
       return;
     }
@@ -1314,7 +2269,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
 
     res.json({ reply, modelUsed: `${provider}:${model}` });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Terjadi kendala saat menghubungi AI.';
+    const message = err instanceof Error ? sanitizeErrorText(err.message) : 'Terjadi kendala saat menghubungi AI.';
     res.status(500).json({ error: message });
   }
 });

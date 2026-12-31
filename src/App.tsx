@@ -34,6 +34,8 @@ import { AiChat } from './components/tools/AiChat';
 import { ZxDeploy } from './components/tools/ZxDeploy';
 import { ScanQr } from './components/tools/ScanQr';
 import { Stream } from './components/tools/Stream';
+import { KomikManhwa } from './components/tools/KomikManhwa';
+import { PlaylistLagu } from './components/tools/PlaylistLagu';
 import { BuatPoster } from './components/tools/BuatPoster';
 import { StudioStiker } from './components/tools/StudioStiker';
 import { AmbilAudio } from './components/tools/AmbilAudio';
@@ -51,6 +53,7 @@ import { WheelOfNames } from './components/tools/WheelOfNames';
 import { SecHeaders } from './components/tools/SecHeaders';
 import { SslCheck } from './components/tools/SslCheck';
 import { FakeWaChat } from './components/tools/FakeWaChat';
+import { PdfStudio } from './components/tools/PdfStudio';
 import {
   CodecTool,
   ConvertFileTool,
@@ -99,10 +102,10 @@ const CATEGORY_LABELS: Record<ToolCategory | 'semua', string> = {
 };
 
 const CATEGORY_NOTES: Record<ToolCategory, string> = {
-  utama: 'Asisten AI multi-model API key',
-  media: 'Stream, Poster Bebas, Hapus Latar, Fake WA & Audio',
+  utama: 'AI Chat: DeepSeek, ChatGPT, Claude & Gemini',
+  media: 'Stream, Komik/Manhwa, Playlist Lagu, Poster & Fake WA',
   jaringan: 'Cek Domain, Cek IP, Speed Test, QR & Link',
-  developer: 'ZXDeploy, Inspect Web, JSON & Base64/Hash',
+  developer: 'ZXDeploy, PDF Studio, Inspect Web, JSON & Base64/Hash',
   keamanan: 'Security Headers, SSL/TLS, Password Kuat & APK',
   keuangan: 'Catat Keuangan, QRIS Parser & Kurs Valas',
   harian: 'Kalkulator, WA Direct, Wheel, Cuaca, Kompas & Quran',
@@ -347,6 +350,9 @@ export default function App() {
       localStorage.removeItem('xztools_shortlinks_v1');
       localStorage.removeItem('xztools_zxdeploy_files_v1');
       localStorage.removeItem('xztools_stream_history_v1');
+      localStorage.removeItem('xztools_manga_bookmarks_v1');
+      localStorage.removeItem('xztools_manga_history_v1');
+      localStorage.removeItem('xztools_music_playlists_v1');
       sessionStorage.clear();
     } catch {
       // Ignore
@@ -468,6 +474,8 @@ export default function App() {
         return <SslCheck />;
       case 'fake-wa':
         return <FakeWaChat />;
+      case 'pdfstudio':
+        return <PdfStudio />;
       default:
         return null;
     }
@@ -739,7 +747,7 @@ export default function App() {
                               Konfigurasi Model &amp; API Key
                             </h3>
                             <p className="text-xs leading-relaxed text-[#9aa7bc]">
-                              Gunakan model Gemini terbaru (<span className="font-mono text-[#dce5f3]">3.5 Flash-Lite</span>, <span className="font-mono text-[#dce5f3]">3.5 Flash</span>, <span className="font-mono text-[#dce5f3]">4 Hydrogen</span>), Groq, OpenRouter, atau OpenAI langsung dari sesi Anda.
+                              Chat langsung dengan <span className="font-mono text-[#dce5f3]">DeepSeek</span>, <span className="font-mono text-[#dce5f3]">ChatGPT</span>, <span className="font-mono text-[#dce5f3]">Claude</span>, <span className="font-mono text-[#dce5f3]">Gemini</span> (3.5 Flash-Lite / 4 Hydrogen), Groq, atau OpenRouter menggunakan API key sesi Anda.
                             </p>
                           </div>
                           <button
@@ -935,11 +943,14 @@ export default function App() {
           onBack={closeTool}
           onOpenMenu={() => setDrawerOpen(true)}
           aiConfig={aiConfig}
+          onUpdateAiConfig={setAiConfig}
         />
       )}
       {activeTool?.id === 'zxdeploy' && <ZxDeploy onBack={closeTool} />}
       {activeTool?.id === 'scanqr' && <ScanQr onBack={closeTool} />}
       {activeTool?.id === 'stream' && <Stream onBack={closeTool} />}
+      {activeTool?.id === 'komik' && <KomikManhwa onBack={closeTool} aiConfig={aiConfig} />}
+      {activeTool?.id === 'musik' && <PlaylistLagu onBack={closeTool} />}
       {activeTool && !activeTool.fullScreen && (
         <ToolOverlay tool={activeTool} onBack={closeTool}>
           {renderToolBody(activeTool.id)}

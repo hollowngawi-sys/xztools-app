@@ -79,10 +79,66 @@ export function getYouTubeThumbUrl(videoId: string): string {
   return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`;
 }
 
+export type YouTubeSortMode = 'relevance' | 'date' | 'views' | 'long' | 'live';
+
+export const YOUTUBE_SORT_PARAMS: Record<YouTubeSortMode, string> = {
+  relevance: '',
+  date: 'CAI%3D',
+  views: 'CAM%3D',
+  long: 'EgIYAg%3D%3D',
+  live: 'EgJAAQ%3D%3D',
+};
+
+/**
+ * Scores how closely a YouTube result matches the user's search query words so relevant videos appear first.
+ */
+export function scoreYouTubeRelevance(query: string, item: YouTubeVideoItem): number {
+  const qNorm = query.toLowerCase().trim();
+  if (!qNorm) return 0;
+  const tokens = qNorm
+    .split(/\s+/)
+    .map((t) => t.replace(/[^a-z0-9]/g, ''))
+    .filter((t) => t.length >= 2);
+  if (!tokens.length) return 0;
+
+  const title = item.title.toLowerCase();
+  const channel = item.channel.toLowerCase();
+  let score = 0;
+
+  if (title.includes(qNorm)) score += 30;
+  if (channel.includes(qNorm)) score += 16;
+
+  let matchedTokens = 0;
+  for (const tok of tokens) {
+    if (title.includes(tok)) {
+      score += 8;
+      matchedTokens++;
+    } else if (channel.includes(tok)) {
+      score += 5;
+      matchedTokens++;
+    }
+  }
+  if (matchedTokens === tokens.length) score += 12;
+  return score;
+}
+
+export function sortYouTubeResultsByRelevance(
+  query: string,
+  items: YouTubeVideoItem[],
+  mode: YouTubeSortMode = 'relevance'
+): YouTubeVideoItem[] {
+  if (mode !== 'relevance' || !query.trim()) return items;
+  return [...items]
+    .map((item, idx) => ({ item, idx, score: scoreYouTubeRelevance(query, item) }))
+    .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
+    .map((entry) => entry.item);
+}
+
 /**
  * Safely parses ytInitialData JSON from YouTube search HTML page into clean YouTubeVideoItem list.
+ * Prioritizes primary search result sections to avoid unrelated sidebar/mix/ad cards.
  */
-export function parseYouTubeInitialDataHtml(html: string): YouTubeVideoItem[] {
+export function parseYouTubeInitialDataHtml(html: string, limit = 36): YouTubeVideoItem[] {
   const markers = ['var ytInitialData = ', 'window["ytInitialData"] = ', 'ytInitialData = '];
   let startIdx = -1;
   for (const m of markers) {
@@ -120,38 +176,80 @@ export function parseYouTubeInitialDataHtml(html: string): YouTubeVideoItem[] {
     return '';
   };
 
-  const walk = (node: unknown, depth = 0) => {
-    if (!node || typeof node !== 'object' || depth > 20 || results.length >= 24) return;
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item, depth + 1);
-      return;
-    }
-    const rec = node as Record<string, unknown>;
-    const vr = rec.videoRenderer as Record<string, unknown> | undefined;
-    if (vr && typeof vr.videoId === 'string' && /^[A-Za-z0-9_-]{11}$/.test(vr.videoId)) {
-      const id = vr.videoId;
-      if (!seen.has(id)) {
-        seen.add(id);
-        const title = readText(vr.title).trim();
-        const channel = readText(vr.ownerText || vr.longBylineText).trim();
-        const duration = readText(vr.lengthText).trim() || 'LIVE';
-        const views = readText(vr.shortViewCountText || vr.viewCountText).trim();
-        const published = readText(vr.publishedTimeText).trim();
-        const thumbObj = vr.thumbnail as { thumbnails?: Array<{ url?: string }> } | undefined;
-        const rawThumb = thumbObj?.thumbnails?.slice(-1)[0]?.url || '';
-        const thumbnail = /^https?:\/\//i.test(rawThumb) ? rawThumb : getYouTubeThumbUrl(id);
-        if (title) {
-          results.push({ id, title, channel, duration, views, published, thumbnail });
-        }
-      }
-      return;
-    }
-    for (const val of Object.values(rec)) {
-      walk(val, depth + 1);
-    }
+  const pushVideoRenderer = (vr: Record<string, unknown> | undefined) => {
+    if (!vr || typeof vr.videoId !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(vr.videoId)) return;
+    if (results.length >= limit) return;
+    const id = vr.videoId;
+    if (seen.has(id)) return;
+    const title = readText(vr.title).trim();
+    if (!title) return;
+    seen.add(id);
+    const channel = readText(vr.ownerText || vr.longBylineText).trim() || 'YouTube';
+    const rawDur = readText(vr.lengthText).trim();
+    const badgesText = JSON.stringify(vr.badges || '');
+    const duration = rawDur || (/LIVE|SIARAN LANGSUNG/i.test(badgesText) ? 'LIVE' : '');
+    const views = readText(vr.shortViewCountText || vr.viewCountText).trim();
+    const published = readText(vr.publishedTimeText).trim();
+    const thumbObj = vr.thumbnail as { thumbnails?: Array<{ url?: string }> } | undefined;
+    const rawThumb = thumbObj?.thumbnails?.slice(-1)[0]?.url || '';
+    const thumbnail = /^https?:\/\//i.test(rawThumb) ? rawThumb : getYouTubeThumbUrl(id);
+    results.push({ id, title, channel, duration, views, published, thumbnail });
   };
 
-  walk(root);
+  // First pass: walk ONLY primary search result sections for accurate, non-noisy results
+  const recRoot = root as {
+    contents?: {
+      twoColumnSearchResultsRenderer?: {
+        primaryContents?: {
+          sectionListRenderer?: {
+            contents?: Array<{
+              itemSectionRenderer?: {
+                contents?: Array<{
+                  videoRenderer?: Record<string, unknown>;
+                  reelShelfRenderer?: { items?: Array<{ reelItemRenderer?: Record<string, unknown> }> };
+                }>;
+              };
+            }>;
+          };
+        };
+      };
+    };
+  };
+
+  const sections =
+    recRoot?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents;
+  if (Array.isArray(sections)) {
+    for (const sec of sections) {
+      const items = sec?.itemSectionRenderer?.contents;
+      if (!Array.isArray(items)) continue;
+      for (const entry of items) {
+        if (entry?.videoRenderer) {
+          pushVideoRenderer(entry.videoRenderer);
+        }
+      }
+    }
+  }
+
+  // Fallback walk if YouTube changed container hierarchy (or unit tests supply simplified JSON)
+  if (!results.length) {
+    const walk = (node: unknown, depth = 0) => {
+      if (!node || typeof node !== 'object' || depth > 20 || results.length >= limit) return;
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item, depth + 1);
+        return;
+      }
+      const rec = node as Record<string, unknown>;
+      if (rec.videoRenderer && typeof rec.videoRenderer === 'object') {
+        pushVideoRenderer(rec.videoRenderer as Record<string, unknown>);
+        return;
+      }
+      for (const val of Object.values(rec)) {
+        walk(val, depth + 1);
+      }
+    };
+    walk(root);
+  }
+
   return results;
 }
 

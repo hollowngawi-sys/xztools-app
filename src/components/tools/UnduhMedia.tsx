@@ -1,13 +1,14 @@
 import { useRef, useState } from 'react';
-import { Download, Film, Link2, Music2, Search } from 'lucide-react';
+import { Download, Film, Image as ImageIcon, Link2, Music2, Search, X } from 'lucide-react';
 import { formatDuration } from '../../utils/audioWav';
+import { extractTwitterStatusPath, mapFxTwitterPayload } from '../../utils/mediaExtract';
 import { detectMediaPlatform, validateHttpUrl } from '../../utils/url';
 
 interface FormatOption {
   id: string;
   label: string;
   sublabel: string;
-  ext: 'mp4' | 'mp3' | 'bin';
+  ext: 'mp4' | 'mp3' | 'jpg' | 'png' | 'webp' | 'bin';
   qualityTag: 'no-wm-hd' | 'watermark' | 'mp3' | 'direct';
   url: string;
 }
@@ -155,6 +156,33 @@ async function tryClientTikTokFallback(targetUrl: string): Promise<MediaInfoResp
   return null;
 }
 
+async function tryClientTwitterFallback(targetUrl: string): Promise<MediaInfoResponse | null> {
+  const path = extractTwitterStatusPath(targetUrl);
+  if (!path) return null;
+  try {
+    const resp = await fetch(`https://api.fxtwitter.com/${path.user}/status/${path.id}`);
+    if (!resp.ok) return null;
+    const json = await resp.json();
+    const mapped = mapFxTwitterPayload(json);
+    if (!mapped || !mapped.formats.length) return null;
+    return {
+      platform: 'twitter',
+      title: mapped.title,
+      author: mapped.author,
+      thumbnail: mapped.thumbnail,
+      durationSec: mapped.durationSec,
+      formats: mapped.formats.map((f) => ({
+        ...f,
+        ext: (f.ext === 'mp4' || f.ext === 'mp3' || f.ext === 'jpg' || f.ext === 'png' || f.ext === 'webp' ? f.ext : 'bin') as FormatOption['ext'],
+        qualityTag: 'direct' as const,
+      })),
+      provider: 'fxtwitter (langsung)',
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function UnduhMedia() {
   const [url, setUrl] = useState('');
   const [loading, setLoading] = useState(false);
@@ -206,10 +234,18 @@ export function UnduhMedia() {
         return;
       }
 
-      // If shared server/Worker IP hit public free-API limit (10000 req/day), retry directly from user's own IP!
+      // If shared server/Worker IP hit public free-API limit, retry directly from user's own IP!
       const platform = detectMediaPlatform(normalized);
       if (platform === 'tiktok') {
         const directRes = await tryClientTikTokFallback(normalized);
+        if (directRes) {
+          cacheRef.current.set(normalized, { ts: Date.now(), data: directRes });
+          setInfo(directRes);
+          setSelectedId(directRes.formats[0].id);
+          return;
+        }
+      } else if (platform === 'twitter') {
+        const directRes = await tryClientTwitterFallback(normalized);
         if (directRes) {
           cacheRef.current.set(normalized, { ts: Date.now(), data: directRes });
           setInfo(directRes);
@@ -226,6 +262,14 @@ export function UnduhMedia() {
       const platform = detectMediaPlatform(normalized);
       if (platform === 'tiktok') {
         const directRes = await tryClientTikTokFallback(normalized);
+        if (directRes) {
+          cacheRef.current.set(normalized, { ts: Date.now(), data: directRes });
+          setInfo(directRes);
+          setSelectedId(directRes.formats[0].id);
+          return;
+        }
+      } else if (platform === 'twitter') {
+        const directRes = await tryClientTwitterFallback(normalized);
         if (directRes) {
           cacheRef.current.set(normalized, { ts: Date.now(), data: directRes });
           setInfo(directRes);
@@ -250,7 +294,7 @@ export function UnduhMedia() {
     <div className="space-y-5" data-testid="unduh-media-view">
       <div className="space-y-2">
         <label htmlFor="media-url-input" className="text-xs font-medium text-[#d4dceb]">
-          Tautan Media (TikTok, Instagram, YouTube, X, Facebook, Pinterest, atau URL .mp4/.mp3)
+          Tautan Media Multi-Platform (TikTok, YouTube, X, Reddit, IG, Threads, FB, Pinterest, atau URL langsung)
         </label>
         <div className="flex flex-col sm:flex-row gap-2">
           <div className="relative flex-1">
@@ -263,9 +307,23 @@ export function UnduhMedia() {
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void handleFetch();
               }}
-              placeholder="https://vt.tiktok.com/..."
-              className="w-full glass-input rounded-xl pl-10 pr-4 py-3 text-sm"
+              placeholder="Tempel tautan TikTok, YouTube, X/Twitter, Reddit, Instagram, FB..."
+              className="w-full glass-input rounded-xl pl-10 pr-9 py-3 text-sm"
             />
+            {url && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUrl('');
+                  setInfo(null);
+                  setError(null);
+                }}
+                aria-label="Hapus tautan"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#7f8ba0] hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
           <button
             type="button"
@@ -277,14 +335,21 @@ export function UnduhMedia() {
             <span>{loading ? 'Memeriksa...' : 'Ambil Format'}</span>
           </button>
         </div>
+        <div className="flex flex-wrap gap-1.5 pt-1 text-[10px] font-mono text-[#9aa7bc]">
+          {['TikTok', 'YouTube', 'X / Twitter', 'Reddit', 'Instagram', 'Threads', 'Facebook', 'Pinterest', 'MP4 / MP3 / JPG'].map((p) => (
+            <span key={p} className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08]">
+              {p}
+            </span>
+          ))}
+        </div>
       </div>
 
       {!info && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           {[
-            { label: 'MP4 No Watermark HD', desc: 'Multi-provider failover otomatis' },
-            { label: 'MP4 Watermark', desc: 'Format asli dengan watermark' },
-            { label: 'MP3 Audio', desc: 'Ambil suara/lagu dari video' },
+            { label: 'MP4 Video HD', desc: 'TikTok no-WM, YouTube, X, Reddit, IG & FB' },
+            { label: 'MP3 Audio', desc: 'Ekstrak musik/suara asli dari tautan video' },
+            { label: 'Foto / Multi-Slide', desc: 'Unduh gambar HD dari X, Reddit, Pinterest' },
           ].map((preset) => (
             <div key={preset.label} className="rounded-xl neu-well p-3.5">
               <div className="text-xs font-semibold text-white">{preset.label}</div>
@@ -340,6 +405,8 @@ export function UnduhMedia() {
                     <div className="flex items-center gap-3 min-w-0">
                       {fmt.ext === 'mp3' ? (
                         <Music2 className="w-4 h-4 shrink-0 text-[#49c496]" />
+                      ) : fmt.ext === 'jpg' || fmt.ext === 'png' || fmt.ext === 'webp' ? (
+                        <ImageIcon className="w-4 h-4 shrink-0 text-[#fbbf24]" />
                       ) : (
                         <Film className="w-4 h-4 shrink-0 text-[#7fb0ee]" />
                       )}
@@ -349,7 +416,7 @@ export function UnduhMedia() {
                       </div>
                     </div>
                     <span className="text-[11px] font-mono uppercase px-2 py-0.5 rounded-md bg-white/10 text-white shrink-0">
-                      {fmt.ext}
+                      {fmt.ext === 'bin' ? 'FILE' : fmt.ext}
                     </span>
                   </button>
                 );

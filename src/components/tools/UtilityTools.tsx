@@ -19,8 +19,19 @@ import { sanitizeHref, validateHttpUrl } from '../../utils/url';
 import { collectRuntimeDeviceSpecs, type DeviceSpecs } from '../../utils/device';
 
 /* -------------------- 1. BUAT QR -------------------- */
+const QR_COLOR_PRESETS = [
+  { label: 'Klasik', dark: '#080a0f', light: '#ffffff' },
+  { label: 'Biru Navy', dark: '#0f2a57', light: '#f4f8ff' },
+  { label: 'Zamrud', dark: '#064e3b', light: '#f2fcf8' },
+  { label: 'Ungu', dark: '#3b0764', light: '#faf5ff' },
+];
+
 export function MakeQrTool() {
   const [text, setText] = useState('https://whatsapp.com/channel/0029Vb9G6D71yT2AUCr8ey2c');
+  const [logoDataUrl, setLogoDataUrl] = useState('');
+  const [caption, setCaption] = useState('');
+  const [fgColor, setFgColor] = useState('#080a0f');
+  const [bgColor, setBgColor] = useState('#ffffff');
   const [dataUrl, setDataUrl] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
 
@@ -31,53 +42,174 @@ export function MakeQrTool() {
       setDataUrl('');
       return;
     }
-    QRCode.toDataURL(content, {
-      width: 512,
-      margin: 2,
-      color: { dark: '#080a0f', light: '#ffffff' },
-    })
-      .then((url) => {
+
+    const renderQr = async () => {
+      try {
+        const size = 640;
+        const captionH = caption.trim() ? 78 : 0;
+        const qrCanvas = document.createElement('canvas');
+        await QRCode.toCanvas(qrCanvas, content, {
+          width: size,
+          margin: 3,
+          errorCorrectionLevel: logoDataUrl ? 'H' : 'M',
+          color: { dark: fgColor, light: bgColor },
+        });
+
+        const out = document.createElement('canvas');
+        out.width = size;
+        out.height = size + captionH;
+        const ctx = out.getContext('2d');
+        if (!ctx) return;
+        ctx.fillStyle = bgColor;
+        ctx.fillRect(0, 0, out.width, out.height);
+        ctx.drawImage(qrCanvas, 0, 0, size, size);
+
+        if (logoDataUrl) {
+          const img = await new Promise<HTMLImageElement | null>((resolve) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => resolve(null);
+            el.src = logoDataUrl;
+          });
+          if (img) {
+            // Keep logo <= 21% width with white quiet padding so every scanner reads Level H QR cleanly
+            const box = Math.round(size * 0.21);
+            const pad = 12;
+            const bx = (size - box) / 2;
+            const by = (size - box) / 2;
+            ctx.fillStyle = bgColor;
+            ctx.beginPath();
+            ctx.roundRect(bx - pad, by - pad, box + pad * 2, box + pad * 2, 22);
+            ctx.fill();
+            ctx.save();
+            ctx.beginPath();
+            ctx.roundRect(bx, by, box, box, 14);
+            ctx.clip();
+            const scale = Math.max(box / img.naturalWidth, box / img.naturalHeight);
+            const dw = img.naturalWidth * scale;
+            const dh = img.naturalHeight * scale;
+            ctx.drawImage(img, bx + (box - dw) / 2, by + (box - dh) / 2, dw, dh);
+            ctx.restore();
+          }
+        }
+
+        if (caption.trim()) {
+          ctx.fillStyle = fgColor;
+          ctx.font = '700 30px "Plus Jakarta Sans", system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(caption.trim().slice(0, 32), size / 2, size + captionH / 2 - 4);
+        }
+
         if (active) {
-          setDataUrl(url);
+          setDataUrl(out.toDataURL('image/png'));
           setError(null);
         }
-      })
-      .catch(() => {
+      } catch {
         if (active) setError('Teks terlalu panjang untuk kode QR.');
-      });
+      }
+    };
+
+    void renderQr();
     return () => {
       active = false;
     };
-  }, [text]);
+  }, [text, logoDataUrl, caption, fgColor, bgColor]);
+
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') setLogoDataUrl(reader.result);
+    };
+    reader.readAsDataURL(file);
+  };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-testid="makeqr-view">
       <div className="space-y-1.5">
         <label htmlFor="makeqr-input" className="text-xs font-medium text-[#d4dceb]">
-          Teks atau URL
+          Teks atau URL Tujuan QR
         </label>
         <textarea
           id="makeqr-input"
           rows={3}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Ketik tautan atau teks..."
+          placeholder="Ketik tautan website, nomor, atau teks..."
           className="w-full glass-input rounded-xl px-4 py-3 text-sm resize-none"
         />
+      </div>
+
+      <div className="glass-panel rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="min-h-[38px] px-3.5 rounded-xl glass-btn-secondary text-xs font-semibold inline-flex items-center gap-2 cursor-pointer">
+              <Plus className="w-3.5 h-3.5 text-[#7fb0ee]" />
+              <span>{logoDataUrl ? 'Ganti Logo / Gambar' : 'Sisipkan Gambar / Logo'}</span>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleLogoUpload}
+                data-testid="makeqr-logo-input"
+                className="sr-only"
+              />
+            </label>
+            {logoDataUrl && (
+              <button
+                type="button"
+                onClick={() => setLogoDataUrl('')}
+                className="px-3 py-1.5 rounded-xl text-xs text-[#fda4af] hover:bg-white/10 inline-flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Hapus Logo
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            {QR_COLOR_PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                title={p.label}
+                onClick={() => {
+                  setFgColor(p.dark);
+                  setBgColor(p.light);
+                }}
+                className={`w-6 h-6 rounded-full border-2 ${
+                  fgColor === p.dark ? 'border-white scale-110' : 'border-white/25'
+                }`}
+                style={{ backgroundColor: p.dark }}
+              />
+            ))}
+          </div>
+        </div>
+
+        <input
+          type="text"
+          value={caption}
+          onChange={(e) => setCaption(e.target.value)}
+          placeholder="Label di bawah QR (opsional, misal: Scan Menu / IG Saya)"
+          className="w-full glass-input rounded-xl px-3.5 py-2 text-xs"
+        />
+        <p className="text-[11px] leading-relaxed text-[#8f9eb6]">
+          Gambar dipasang sebagai <strong>logo di tengah QR</strong> dengan koreksi error level <strong>H (30%)</strong> agar tetap mudah dipindai semua kamera. Untuk membagikan foto penuh lewat QR, unggah foto ke link publik lalu masukkan tautannya di atas.
+        </p>
       </div>
 
       {error && <div className="text-xs text-[#ffd2d7] bg-[#e86f7c]/12 border border-[#e86f7c]/35 rounded-xl p-3">{error}</div>}
 
       {dataUrl && (
         <div className="rounded-2xl glass-panel p-6 flex flex-col items-center gap-4">
-          <img src={dataUrl} alt="Kode QR" className="w-56 h-56 rounded-2xl bg-white p-2" />
+          <img src={dataUrl} alt="Kode QR" className="w-60 h-auto rounded-2xl shadow-xl border border-white/10" data-testid="makeqr-preview-img" />
           <a
             href={dataUrl}
             download="qr-xztools.png"
             className="w-full max-w-xs min-h-[46px] rounded-xl glass-btn-primary text-sm font-semibold flex items-center justify-center gap-2"
           >
             <Download className="w-4 h-4" />
-            <span>Unduh PNG</span>
+            <span>Unduh PNG HD</span>
           </a>
         </div>
       )}
@@ -743,24 +875,92 @@ interface AyatItem {
   teksIndonesia: string;
 }
 
+const QURAN_BOOKMARK_KEY = 'xztools_quran_lastread_v1';
+
+interface QuranBookmark {
+  surahNo: number;
+  surahName: string;
+  ayatNo: number;
+}
+
 export function QuranTool() {
   const [surahs, setSurahs] = useState<SurahMeta[]>([]);
   const [search, setSearch] = useState('');
   const [selectedNo, setSelectedNo] = useState<number | null>(null);
-  const [detail, setDetail] = useState<{ namaLatin: string; nama: string; ayat: AyatItem[] } | null>(null);
+  const [detail, setDetail] = useState<{
+    namaLatin: string;
+    nama: string;
+    arti?: string;
+    jumlahAyat?: number;
+    audioUrl?: string;
+    ayat: AyatItem[];
+    source: string;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lastRead, setLastRead] = useState<QuranBookmark | null>(() => {
+    try {
+      const raw = localStorage.getItem(QURAN_BOOKMARK_KEY);
+      return raw ? (JSON.parse(raw) as QuranBookmark) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const loadSurahList = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const r = await fetch('https://equran.id/api/v2/surat');
+      if (r.ok) {
+        const json = (await r.json()) as { data?: SurahMeta[] };
+        if (Array.isArray(json.data) && json.data.length === 114) {
+          setSurahs(json.data);
+          return;
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      const r2 = await fetch('https://api.alquran.cloud/v1/surah');
+      if (r2.ok) {
+        const json2 = (await r2.json()) as {
+          data?: Array<{ number: number; name: string; englishName: string; englishNameTranslation: string; numberOfAyahs: number }>;
+        };
+        if (Array.isArray(json2.data) && json2.data.length > 0) {
+          setSurahs(
+            json2.data.map((s) => ({
+              nomor: s.number,
+              nama: s.name,
+              namaLatin: s.englishName,
+              jumlahAyat: s.numberOfAyahs,
+              arti: s.englishNameTranslation,
+            }))
+          );
+          return;
+        }
+      }
+      setError('Gagal memuat daftar 114 surah. Periksa koneksi internet Anda.');
+    } catch {
+      setError('Gagal memuat daftar surah. Periksa koneksi internet Anda.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    setLoading(true);
-    fetch('https://equran.id/api/v2/surat')
-      .then((r) => r.json())
-      .then((json: { data?: SurahMeta[] }) => {
-        if (json.data) setSurahs(json.data);
-      })
-      .catch(() => setError('Gagal memuat daftar surah. Periksa koneksi internet Anda.'))
-      .finally(() => setLoading(false));
+    void loadSurahList();
   }, []);
+
+  const saveLastRead = (bm: QuranBookmark) => {
+    setLastRead(bm);
+    try {
+      localStorage.setItem(QURAN_BOOKMARK_KEY, JSON.stringify(bm));
+    } catch {
+      // Ignore
+    }
+  };
 
   const openSurah = async (no: number) => {
     setSelectedNo(no);
@@ -769,8 +969,64 @@ export function QuranTool() {
     setDetail(null);
     try {
       const resp = await fetch(`https://equran.id/api/v2/surat/${no}`);
-      const json = (await resp.json()) as { data?: { namaLatin: string; nama: string; ayat: AyatItem[] } };
-      if (json.data) setDetail(json.data);
+      if (resp.ok) {
+        const json = (await resp.json()) as {
+          data?: {
+            namaLatin: string;
+            nama: string;
+            arti?: string;
+            jumlahAyat?: number;
+            audioFull?: Record<string, string>;
+            ayat: AyatItem[];
+          };
+        };
+        if (json.data?.ayat?.length) {
+          setDetail({
+            namaLatin: json.data.namaLatin,
+            nama: json.data.nama,
+            arti: json.data.arti,
+            jumlahAyat: json.data.jumlahAyat || json.data.ayat.length,
+            audioUrl: json.data.audioFull?.['05'] || json.data.audioFull?.['01'] || undefined,
+            ayat: json.data.ayat,
+            source: 'equran.id',
+          });
+          setLoading(false);
+          return;
+        }
+      }
+    } catch {
+      // Fallback to alquran.cloud below
+    }
+
+    try {
+      const fb = await fetch(`https://api.alquran.cloud/v1/surah/${no}/editions/quran-uthmani,id.indonesian,en.transliteration`);
+      if (fb.ok) {
+        const fbJson = (await fb.json()) as {
+          data?: Array<{
+            name: string;
+            englishName: string;
+            numberOfAyahs: number;
+            ayahs: Array<{ numberInSurah: number; text: string }>;
+          }>;
+        };
+        const [arab, idTr, latin] = fbJson.data || [];
+        if (arab?.ayahs?.length) {
+          setDetail({
+            namaLatin: arab.englishName,
+            nama: arab.name,
+            jumlahAyat: arab.numberOfAyahs,
+            ayat: arab.ayahs.map((a, idx) => ({
+              nomorAyat: a.numberInSurah,
+              teksArab: a.text,
+              teksLatin: latin?.ayahs?.[idx]?.text || '',
+              teksIndonesia: idTr?.ayahs?.[idx]?.text || '',
+            })),
+            source: 'alquran.cloud',
+          });
+          return;
+        }
+      }
+      setError('Gagal memuat ayat surah dari kedua sumber.');
     } catch {
       setError('Gagal memuat ayat surah.');
     } finally {
@@ -781,16 +1037,38 @@ export function QuranTool() {
   if (selectedNo !== null) {
     return (
       <div className="space-y-4" data-testid="quran-detail-view">
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedNo(null);
-            setDetail(null);
-          }}
-          className="px-3.5 py-2 rounded-xl glass-btn-secondary text-xs font-medium"
-        >
-          ← Semua Surah
-        </button>
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedNo(null);
+              setDetail(null);
+            }}
+            className="px-3.5 py-2 rounded-xl glass-btn-secondary text-xs font-medium"
+          >
+            ← Semua Surah ({surahs.length || 114})
+          </button>
+          <div className="flex gap-1.5">
+            {selectedNo > 1 && (
+              <button
+                type="button"
+                onClick={() => void openSurah(selectedNo - 1)}
+                className="px-3 py-1.5 rounded-xl glass-btn-secondary text-xs"
+              >
+                ← #{selectedNo - 1}
+              </button>
+            )}
+            {selectedNo < 114 && (
+              <button
+                type="button"
+                onClick={() => void openSurah(selectedNo + 1)}
+                className="px-3 py-1.5 rounded-xl glass-btn-secondary text-xs"
+              >
+                #{selectedNo + 1} →
+              </button>
+            )}
+          </div>
+        </div>
         {loading && (
           <div className="space-y-3" aria-busy="true">
             {Array.from({ length: 4 }).map((_, i) => (
@@ -805,23 +1083,53 @@ export function QuranTool() {
         {error && <div className="text-xs text-[#ffd2d7] bg-[#e86f7c]/12 border border-[#e86f7c]/35 rounded-xl p-3">{error}</div>}
         {detail && (
           <div className="space-y-4">
-            <div className="rounded-2xl glass-panel p-5 text-center">
+            <div className="rounded-2xl glass-panel p-5 text-center space-y-2">
               <div lang="ar" dir="rtl" className="font-arabic text-3xl text-white font-semibold leading-relaxed">
                 {detail.nama}
               </div>
-              <div className="font-display text-lg text-[#d4dceb] mt-1">{detail.namaLatin}</div>
+              <div className="font-display text-lg text-[#d4dceb]">{detail.namaLatin}</div>
+              <div className="text-[11px] font-mono text-[#7fb0ee]">
+                {detail.ayat.length} ayat lengkap{detail.arti ? ` · ${detail.arti}` : ''}
+              </div>
+              {detail.audioUrl && (
+                <div className="pt-2 max-w-md mx-auto">
+                  <audio controls preload="none" src={detail.audioUrl} className="w-full h-9" />
+                </div>
+              )}
             </div>
             <div className="space-y-3">
-              {detail.ayat.map((a) => (
-                <div key={a.nomorAyat} className="rounded-2xl glass-panel p-4 space-y-2.5">
-                  <div className="text-xs font-mono tabular-nums text-[#7fb0ee]">Ayat {a.nomorAyat}</div>
-                  <div lang="ar" dir="rtl" className="font-arabic text-2xl leading-[2.1] text-white text-right">
-                    {a.teksArab}
+              {detail.ayat.map((a) => {
+                const isMarked = lastRead?.surahNo === selectedNo && lastRead?.ayatNo === a.nomorAyat;
+                return (
+                  <div key={a.nomorAyat} className="rounded-2xl glass-panel p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-mono tabular-nums text-[#7fb0ee]">Ayat {a.nomorAyat}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          saveLastRead({
+                            surahNo: selectedNo,
+                            surahName: detail.namaLatin,
+                            ayatNo: a.nomorAyat,
+                          })
+                        }
+                        className={`text-[10px] px-2 py-0.5 rounded-md border ${
+                          isMarked
+                            ? 'bg-[#4fd1a2]/20 border-[#4fd1a2]/40 text-[#6ee7b7]'
+                            : 'bg-white/[0.04] border-white/10 text-[#9aa7bc] hover:text-white'
+                        }`}
+                      >
+                        {isMarked ? 'Terakhir Dibaca' : 'Tandai'}
+                      </button>
+                    </div>
+                    <div lang="ar" dir="rtl" className="font-arabic text-2xl leading-[2.1] text-white text-right">
+                      {a.teksArab}
+                    </div>
+                    {a.teksLatin && <div className="text-xs italic text-[#b4c0d4]">{a.teksLatin}</div>}
+                    <div className="text-xs leading-relaxed text-[#e6edf7]">{a.teksIndonesia}</div>
                   </div>
-                  <div className="text-xs italic text-[#b4c0d4]">{a.teksLatin}</div>
-                  <div className="text-xs leading-relaxed text-[#e6edf7]">{a.teksIndonesia}</div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -838,6 +1146,20 @@ export function QuranTool() {
 
   return (
     <div className="space-y-4" data-testid="quran-view">
+      <div className="flex items-center justify-between gap-2 text-xs text-[#9aa7bc]">
+        <span>
+          Lengkap <strong className="text-white">{surahs.length || '…'} / 114</strong> Surah (6.236 ayat)
+        </span>
+        {lastRead && (
+          <button
+            type="button"
+            onClick={() => void openSurah(lastRead.surahNo)}
+            className="text-[11px] font-semibold text-[#4fd1a2] hover:underline"
+          >
+            Lanjutkan: {lastRead.surahName} ({lastRead.ayatNo}) →
+          </button>
+        )}
+      </div>
       <input
         type="text"
         value={search}
@@ -859,7 +1181,14 @@ export function QuranTool() {
           ))}
         </div>
       )}
-      {error && <div className="text-xs text-[#ffd2d7] bg-[#e86f7c]/12 border border-[#e86f7c]/35 rounded-xl p-3">{error}</div>}
+      {error && (
+        <div className="text-xs text-[#ffd2d7] bg-[#e86f7c]/12 border border-[#e86f7c]/35 rounded-xl p-3 flex items-center justify-between gap-2">
+          <span>{error}</span>
+          <button type="button" onClick={() => void loadSurahList()} className="underline font-semibold shrink-0">
+            Coba Lagi
+          </button>
+        </div>
+      )}
       <div className="space-y-2.5">
         {filtered.map((s) => (
           <button

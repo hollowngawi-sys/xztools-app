@@ -327,7 +327,7 @@ export function Drawer({
                   </button>
                 </div>
                 <p className="text-[11px] text-[#7f8ba0] leading-relaxed">
-                  Kunci hanya disimpan sementara di memori sesi ini dan tidak ditulis ke penyimpanan lokal. Gunakan API key standar/gratis dari Google AI Studio, Groq, OpenRouter, atau OpenAI.
+                  Kunci hanya disimpan sementara di memori sesi ini dan tidak ditulis ke penyimpanan lokal. Mendukung API key Gemini, ChatGPT (OpenAI), DeepSeek, Claude (Anthropic), Groq, dan OpenRouter.
                 </p>
               </div>
             </div>
@@ -341,8 +341,10 @@ export function Drawer({
             <div className="space-y-1.5">
               {(
                 [
-                  { id: 'aichat', label: 'AI Chat Layar Penuh' },
+                  { id: 'aichat', label: 'AI Chat (Multi-Model)' },
                   { id: 'stream', label: 'Stream YouTube' },
+                  { id: 'komik', label: 'Komik & Manhwa' },
+                  { id: 'musik', label: 'Playlist Lagu' },
                   { id: 'poster', label: 'Buat Poster HD' },
                   { id: 'zxdeploy', label: 'ZXDeploy Code Studio' },
                   { id: 'profile', label: 'Profil Lokal' },

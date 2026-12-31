@@ -3,20 +3,33 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
   MoreVertical,
   RotateCcw,
   SendHorizontal,
   Shield,
   Square,
 } from 'lucide-react';
-import { AI_MODELS, type AiConfigState, type ChatMessage } from '../../types';
+import { AI_MODELS, type AiConfigState, type AiProvider, type ChatMessage } from '../../types';
 import { detectJailbreakAttempt, XZURE_GREETING, XZURE_SYSTEM_INSTRUCTION } from '../../utils/guardrails';
 
 interface AiChatProps {
   onBack: () => void;
   onOpenMenu: () => void;
   aiConfig: AiConfigState;
+  onUpdateAiConfig: (next: AiConfigState) => void;
 }
+
+const PROVIDER_TABS: Array<{ id: AiProvider; label: string; defaultModelId: string }> = [
+  { id: 'gemini', label: 'Gemini', defaultModelId: 'gemini-3.5-flash-lite' },
+  { id: 'openai', label: 'ChatGPT', defaultModelId: 'gpt-4.1-mini' },
+  { id: 'deepseek', label: 'DeepSeek', defaultModelId: 'deepseek-chat' },
+  { id: 'anthropic', label: 'Claude', defaultModelId: 'claude-sonnet-4-20250514' },
+  { id: 'groq', label: 'Groq', defaultModelId: 'llama-3.3-70b-versatile' },
+  { id: 'openrouter', label: 'OpenRouter', defaultModelId: 'deepseek/deepseek-chat-v3-0324:free' },
+];
 
 function createGreetingMessage(): ChatMessage {
   return {
@@ -28,11 +41,12 @@ function createGreetingMessage(): ChatMessage {
   };
 }
 
-export function AiChat({ onBack, onOpenMenu, aiConfig }: AiChatProps) {
+export function AiChat({ onBack, onOpenMenu, aiConfig, onUpdateAiConfig }: AiChatProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => [createGreetingMessage()]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showInlineKey, setShowInlineKey] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -50,6 +64,9 @@ export function AiChat({ onBack, onOpenMenu, aiConfig }: AiChatProps) {
         }
       : AI_MODELS[0]);
 
+  const providerModels = AI_MODELS.filter((m) => m.provider === activeModel.provider);
+  const activeKey = (aiConfig.externalKeys[activeModel.provider] || '').trim();
+
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
@@ -61,6 +78,24 @@ export function AiChat({ onBack, onOpenMenu, aiConfig }: AiChatProps) {
       abortRef.current?.abort();
     };
   }, []);
+
+  const switchProvider = (provider: AiProvider, fallbackModelId: string) => {
+    const match = AI_MODELS.find((m) => m.provider === provider);
+    onUpdateAiConfig({
+      ...aiConfig,
+      modelId: match?.id || fallbackModelId,
+    });
+  };
+
+  const handleInlineKeyChange = (val: string) => {
+    onUpdateAiConfig({
+      ...aiConfig,
+      externalKeys: {
+        ...aiConfig.externalKeys,
+        [activeModel.provider]: val,
+      },
+    });
+  };
 
   const handleCopy = async (id: string, text: string) => {
     try {
@@ -107,9 +142,8 @@ export function AiChat({ onBack, onOpenMenu, aiConfig }: AiChatProps) {
     abortRef.current = controller;
 
     try {
-      const sessionKey = (aiConfig.externalKeys[activeModel.provider] || '').trim();
+      const sessionKey = activeKey;
 
-      // Guardrail check runs deterministically in every mode
       if (detectJailbreakAttempt(text)) {
         setMessages((prev) => [
           ...prev,
@@ -131,7 +165,7 @@ export function AiChat({ onBack, onOpenMenu, aiConfig }: AiChatProps) {
           {
             id: `e-${Date.now()}`,
             role: 'assistant',
-            content: `Masukkan API key ${activeModel.providerLabel} terlebih dahulu melalui menu titik 3 kiri atas (⋮) untuk mulai mengirim pesan.`,
+            content: `Masukkan API key ${activeModel.providerLabel} pada kolom di bawah atau melalui menu titik 3 kiri atas (⋮) untuk mulai mengobrol.`,
             timestamp: Date.now(),
             modelLabel: activeModel.label,
             isError: true,
@@ -140,13 +174,13 @@ export function AiChat({ onBack, onOpenMenu, aiConfig }: AiChatProps) {
         return;
       }
 
+      const cleanHistory = messages
+        .filter((m) => m.id !== 'xzure-greeting' && !m.isError)
+        .slice(-12);
+
       const isFileProtocol = typeof window !== 'undefined' && window.location.protocol === 'file:';
 
       if (isFileProtocol) {
-        const cleanHistory = messages
-          .filter((m) => m.id !== 'xzure-greeting' && !m.isError)
-          .slice(-12);
-
         if (activeModel.provider === 'gemini') {
           const gResp = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel.id)}:generateContent`,
@@ -204,10 +238,67 @@ export function AiChat({ onBack, onOpenMenu, aiConfig }: AiChatProps) {
           return;
         }
 
+        if (activeModel.provider === 'anthropic') {
+          const aResp = await fetch('https://api.anthropic.com/v1/messages', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-api-key': sessionKey,
+              'anthropic-version': '2023-06-01',
+              'anthropic-dangerous-direct-browser-access': 'true',
+            },
+            body: JSON.stringify({
+              model: activeModel.id,
+              max_tokens: 2048,
+              system: XZURE_SYSTEM_INSTRUCTION,
+              messages: [
+                ...cleanHistory.map((m) => ({ role: m.role, content: m.content })),
+                { role: 'user', content: text },
+              ],
+            }),
+            signal: controller.signal,
+          });
+          const aJson = (await aResp.json().catch(() => ({}))) as {
+            content?: Array<{ type?: string; text?: string }>;
+            error?: { message?: string };
+          };
+          const aReply = aJson.content
+            ?.filter((c) => c.type === 'text' && typeof c.text === 'string')
+            .map((c) => c.text || '')
+            .join('')
+            .trim();
+          if (!aResp.ok || !aReply) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `e-${Date.now()}`,
+                role: 'assistant',
+                content: aJson.error?.message || `Gagal memanggil Claude API (${aResp.status}).`,
+                timestamp: Date.now(),
+                modelLabel: activeModel.label,
+                isError: true,
+              },
+            ]);
+            return;
+          }
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `a-${Date.now()}`,
+              role: 'assistant',
+              content: aReply,
+              timestamp: Date.now(),
+              modelLabel: `claude:${activeModel.id}`,
+            },
+          ]);
+          return;
+        }
+
         const directEndpoints: Record<string, string> = {
           openrouter: 'https://openrouter.ai/api/v1/chat/completions',
           groq: 'https://api.groq.com/openai/v1/chat/completions',
           openai: 'https://api.openai.com/v1/chat/completions',
+          deepseek: 'https://api.deepseek.com/chat/completions',
         };
         const directUrl = directEndpoints[activeModel.provider];
         const directResp = await fetch(directUrl, {
@@ -266,10 +357,7 @@ export function AiChat({ onBack, onOpenMenu, aiConfig }: AiChatProps) {
           model: activeModel.id,
           sessionApiKey: sessionKey,
           message: text,
-          history: messages
-            .filter((m) => m.id !== 'xzure-greeting' && !m.isError)
-            .slice(-12)
-            .map((m) => ({ role: m.role, content: m.content })),
+          history: cleanHistory.map((m) => ({ role: m.role, content: m.content })),
         }),
         signal: controller.signal,
       });
@@ -334,49 +422,95 @@ export function AiChat({ onBack, onOpenMenu, aiConfig }: AiChatProps) {
       className="fixed inset-0 z-50 h-[100dvh] w-full flex flex-col bg-[#080a0f] bg-glass-grid"
       data-testid="aichat-fullscreen"
     >
-      {/* Top Bar */}
-      <header className="shrink-0 h-[56px] px-3 sm:px-5 flex items-center justify-between glass-panel border-x-0 border-t-0 border-b border-white/12 pt-safe">
-        <div className="flex items-center gap-1 min-w-0">
-          <button
-            type="button"
-            onClick={onOpenMenu}
-            aria-label="Buka menu perangkat & model API"
-            data-testid="aichat-menu-btn"
-            className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#d4dceb] hover:text-white hover:bg-white/10 transition-colors"
-          >
-            <MoreVertical className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label="Kembali"
-            data-testid="tool-back-btn"
-            className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#d4dceb] hover:text-white hover:bg-white/10 transition-colors"
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
-          <div className="pl-1 min-w-0">
-            <h1 className="font-display font-semibold text-sm sm:text-[15px] text-white truncate">
-              AI Assistant — XZURE
-            </h1>
-            <p className="text-[11px] font-mono text-[#9aa4b4] truncate">
-              {activeModel.label} · {activeModel.providerLabel}
-            </p>
+      {/* Top Bar + Multi-AI Quick Switcher */}
+      <header className="shrink-0 glass-panel border-x-0 border-t-0 border-b border-white/12 pt-safe">
+        <div className="h-[54px] px-3 sm:px-5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1 min-w-0">
+            <button
+              type="button"
+              onClick={onOpenMenu}
+              aria-label="Buka menu perangkat & model API"
+              data-testid="aichat-menu-btn"
+              className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-[#d4dceb] hover:text-white hover:bg-white/10 transition-colors"
+            >
+              <MoreVertical className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Kembali"
+              data-testid="tool-back-btn"
+              className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-[#d4dceb] hover:text-white hover:bg-white/10 transition-colors"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <div className="pl-1 min-w-0">
+              <h1 className="font-display font-semibold text-sm sm:text-[15px] text-white truncate">
+                AI Assistant — XZURE
+              </h1>
+              <p className="text-[11px] font-mono text-[#9aa4b4] truncate">
+                {activeModel.label} · {activeModel.providerLabel}
+              </p>
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={handleReset}
+            aria-label="Mulai percakapan baru"
+            className="min-h-[38px] px-3 rounded-xl glass-btn-secondary flex items-center gap-1.5 text-xs font-medium shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Chat Baru</span>
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={handleReset}
-          aria-label="Mulai percakapan baru"
-          className="min-h-[40px] px-3 rounded-xl glass-btn-secondary flex items-center gap-1.5 text-xs font-medium shrink-0"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Chat Baru</span>
-        </button>
+        {/* Provider Quick Switcher: Gemini / ChatGPT / DeepSeek / Claude / Groq / OpenRouter */}
+        <div className="px-3 sm:px-5 pb-2.5 flex flex-wrap items-center justify-between gap-2 max-w-5xl mx-auto">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar" data-testid="aichat-provider-tabs">
+            {PROVIDER_TABS.map((tab) => {
+              const selected = activeModel.provider === tab.id;
+              const hasKey = Boolean((aiConfig.externalKeys[tab.id] || '').trim());
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => switchProvider(tab.id, tab.defaultModelId)}
+                  data-testid={`aichat-provider-${tab.id}`}
+                  className={`px-3 py-1 rounded-xl text-[11px] font-semibold whitespace-nowrap inline-flex items-center gap-1.5 transition-all ${
+                    selected ? 'glass-btn-primary' : 'glass-btn-secondary'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      hasKey ? 'bg-[#4fd1a2]' : selected ? 'bg-[#0b0f17]/40' : 'bg-white/25'
+                    }`}
+                  />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {providerModels.length > 0 && (
+            <select
+              value={activeModel.id}
+              onChange={(e) => onUpdateAiConfig({ ...aiConfig, modelId: e.target.value })}
+              aria-label="Pilih varian model"
+              data-testid="aichat-model-dropdown"
+              className="glass-input rounded-xl px-2.5 py-1 text-[11px] font-mono bg-[#0b0f17] text-white max-w-[200px]"
+            >
+              {providerModels.map((m) => (
+                <option key={m.id} value={m.id} className="bg-[#0b0f17] text-white">
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       </header>
 
-      {/* Messages Area (edge-to-edge full screen height) */}
+      {/* Messages Area */}
       <div
         ref={listRef}
         className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-10 py-5 space-y-4"
@@ -461,21 +595,38 @@ export function AiChat({ onBack, onOpenMenu, aiConfig }: AiChatProps) {
 
       {/* Composer */}
       <footer className="shrink-0 px-3 sm:px-6 pt-2.5 pb-safe glass-panel border-x-0 border-b-0 border-t border-white/12">
-        {!(aiConfig.externalKeys[activeModel.provider] || '').trim() && (
+        {!activeKey && (
           <div
-            className="max-w-4xl mx-auto mb-2 px-3.5 py-2 rounded-xl bg-white/[0.04] border border-white/12 flex items-center justify-between gap-3 text-xs text-[#c9d4e6]"
+            className="max-w-4xl mx-auto mb-2 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/12 flex flex-col sm:flex-row sm:items-center gap-2 text-xs text-[#c9d4e6]"
             data-testid="aichat-apikey-banner"
           >
-            <span className="truncate">
-              API key <strong className="text-white">{activeModel.providerLabel}</strong> belum diisi untuk sesi ini.
+            <span className="inline-flex items-center gap-1.5 shrink-0">
+              <KeyRound className="w-3.5 h-3.5 text-[#7fb0ee]" />
+              API Key <strong className="text-white">{activeModel.providerLabel}</strong>:
             </span>
-            <button
-              type="button"
-              onClick={onOpenMenu}
-              className="shrink-0 px-3 py-1.5 rounded-lg glass-btn-secondary text-[11px] font-semibold text-white"
-            >
-              Isi API Key
-            </button>
+            <div className="relative flex-1 min-w-0">
+              <input
+                type={showInlineKey ? 'text' : 'password'}
+                value={aiConfig.externalKeys[activeModel.provider] || ''}
+                onChange={(e) => handleInlineKeyChange(e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={`Tempel API key ${activeModel.providerLabel} (sesi ini saja)...`}
+                data-testid="aichat-inline-key-input"
+                className="w-full glass-input rounded-lg pl-3 pr-9 py-1.5 text-xs font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => setShowInlineKey((s) => !s)}
+                aria-label="Tampilkan atau sembunyikan API key"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#9aa7bc] hover:text-white p-1"
+              >
+                {showInlineKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+            <span className="text-[10px] text-[#7f8ba0] hidden md:inline shrink-0">
+              Tidak disimpan permanen
+            </span>
           </div>
         )}
         <div className="max-w-4xl mx-auto flex items-end gap-2">
@@ -494,7 +645,7 @@ export function AiChat({ onBack, onOpenMenu, aiConfig }: AiChatProps) {
                 void handleSend();
               }
             }}
-            placeholder="Tulis pesan untuk asisten XZURE..."
+            placeholder={`Tanya ${activeModel.label}...`}
             className="flex-1 glass-input rounded-2xl px-4 py-3 text-sm leading-snug resize-none max-h-[140px]"
             data-testid="aichat-input"
           />

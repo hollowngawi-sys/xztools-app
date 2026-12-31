@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
+  BellOff,
+  Bookmark,
+  BookmarkCheck,
   Clock,
   ExternalLink,
+  Home,
   Loader2,
   Play,
   PlaySquare,
   RotateCw,
   Search,
+  SkipForward,
   Trash2,
   X,
 } from 'lucide-react';
@@ -15,6 +21,7 @@ import {
   buildYouTubeEmbedUrl,
   extractYouTubeId,
   getYouTubeThumbUrl,
+  type YouTubeSortMode,
   type YouTubeVideoItem,
 } from '../../utils/youtube';
 
@@ -23,8 +30,11 @@ interface StreamProps {
 }
 
 const HISTORY_KEY = 'xztools_stream_history_v1';
+const WATCH_LATER_KEY = 'xztools_stream_watchlater_v1';
+const SUBS_KEY = 'xztools_stream_subs_v1';
 
 const CATEGORIES = [
+  { label: 'Semua', query: 'indonesia terbaru hari ini' },
   { label: 'Trending ID', query: 'trending indonesia terbaru' },
   { label: 'Musik', query: 'musik indonesia terbaru official' },
   { label: 'Teknologi', query: 'review teknologi gadget indonesia' },
@@ -32,31 +42,79 @@ const CATEGORIES = [
   { label: 'Berita', query: 'berita terkini indonesia hari ini' },
   { label: 'Podcast', query: 'podcast indonesia populer' },
   { label: 'Olahraga', query: 'highlight sepak bola terbaru' },
+  { label: 'Film', query: 'trailer film terbaru subtitle indonesia' },
+  { label: 'Anime', query: 'anime terbaru sub indo official' },
+  { label: 'Kuliner', query: 'kuliner street food indonesia' },
+  { label: 'Edukasi', query: 'sains edukasi indonesia menarik' },
 ] as const;
+
+const SORT_OPTIONS: Array<{ id: YouTubeSortMode; label: string }> = [
+  { id: 'relevance', label: 'Relevansi' },
+  { id: 'date', label: 'Terbaru' },
+  { id: 'views', label: 'Populer' },
+  { id: 'long', label: 'Video Panjang' },
+  { id: 'live', label: 'Live' },
+];
+
+type StreamTab = 'home' | 'later' | 'subs' | 'history';
+
+function readList<T>(key: string, max: number): T[] {
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(parsed) ? (parsed as T[]).slice(0, max) : [];
+  } catch {
+    return [];
+  }
+}
 
 export function Stream({ onBack }: StreamProps) {
   const [query, setQuery] = useState('');
-  const [activeCategory, setActiveCategory] = useState<string>(CATEGORIES[0].query);
+  const [activeQuery, setActiveQuery] = useState<string>(CATEGORIES[1].query);
+  const [activeCategory, setActiveCategory] = useState<string>(CATEGORIES[1].query);
+  const [sortMode, setSortMode] = useState<YouTubeSortMode>('relevance');
   const [videos, setVideos] = useState<YouTubeVideoItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [current, setCurrent] = useState<YouTubeVideoItem | null>(null);
   const [embedMode, setEmbedMode] = useState<'standard' | 'nocookie'>('standard');
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [history, setHistory] = useState<YouTubeVideoItem[]>(() => {
-    try {
-      const raw = localStorage.getItem(HISTORY_KEY);
-      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-      return Array.isArray(parsed) ? (parsed as YouTubeVideoItem[]).slice(0, 12) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [showHistory, setShowHistory] = useState(false);
+  const [history, setHistory] = useState<YouTubeVideoItem[]>(() => readList<YouTubeVideoItem>(HISTORY_KEY, 24));
+  const [watchLater, setWatchLater] = useState<YouTubeVideoItem[]>(() => readList<YouTubeVideoItem>(WATCH_LATER_KEY, 30));
+  const [subs, setSubs] = useState<string[]>(() => readList<string>(SUBS_KEY, 40));
+  const [activeTab, setActiveTab] = useState<StreamTab>('home');
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const playerSectionRef = useRef<HTMLElement | null>(null);
   const appOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
+
+  const toggleWatchLater = useCallback((item: YouTubeVideoItem) => {
+    setWatchLater((prev) => {
+      const exists = prev.some((p) => p.id === item.id);
+      const next = exists ? prev.filter((p) => p.id !== item.id) : [item, ...prev].slice(0, 30);
+      try {
+        localStorage.setItem(WATCH_LATER_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleSub = useCallback((channel: string) => {
+    const clean = channel.trim();
+    if (!clean || clean === 'Tautan Langsung') return;
+    setSubs((prev) => {
+      const exists = prev.includes(clean);
+      const next = exists ? prev.filter((c) => c !== clean) : [clean, ...prev].slice(0, 40);
+      try {
+        localStorage.setItem(SUBS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }, []);
 
   const pushHistory = useCallback((item: YouTubeVideoItem) => {
     setHistory((prev) => {
@@ -79,12 +137,15 @@ export function Stream({ onBack }: StreamProps) {
     }
   };
 
-  const fetchVideos = useCallback(async (searchTerm: string) => {
+  const fetchVideos = useCallback(async (searchTerm: string, mode: YouTubeSortMode = 'relevance') => {
     setLoading(true);
     setError(null);
-    setShowHistory(false);
+    setActiveTab('home');
+    setActiveQuery(searchTerm);
     try {
-      const resp = await fetch(`/api/youtube/search?q=${encodeURIComponent(searchTerm)}`);
+      const resp = await fetch(
+        `/api/youtube/search?q=${encodeURIComponent(searchTerm)}&sort=${encodeURIComponent(mode)}`
+      );
       const json = (await resp.json().catch(() => ({}))) as {
         items?: YouTubeVideoItem[];
         error?: string;
@@ -107,7 +168,7 @@ export function Stream({ onBack }: StreamProps) {
   }, []);
 
   useEffect(() => {
-    void fetchVideos(CATEGORIES[0].query);
+    void fetchVideos(CATEGORIES[1].query, 'relevance');
   }, [fetchVideos]);
 
   const scrollPlayerIntoView = useCallback(() => {
@@ -124,13 +185,18 @@ export function Stream({ onBack }: StreamProps) {
     (item: YouTubeVideoItem) => {
       setCurrent(item);
       setReloadNonce((n) => n + 1);
-      setShowHistory(false);
       pushHistory(item);
-      // Scroll the actual inner overflow-y-auto container to top (window.scrollTo had no effect!)
       scrollPlayerIntoView();
     },
     [pushHistory, scrollPlayerIntoView]
   );
+
+  const playNextVideo = useCallback(() => {
+    if (!videos.length) return;
+    const idx = current ? videos.findIndex((v) => v.id === current.id) : -1;
+    const nextVid = videos[(idx + 1) % videos.length];
+    if (nextVid) handlePlayVideo(nextVid);
+  }, [current, handlePlayVideo, videos]);
 
   useEffect(() => {
     if (current) {
@@ -160,13 +226,18 @@ export function Stream({ onBack }: StreamProps) {
     }
 
     setActiveCategory('');
-    void fetchVideos(trimmed);
+    void fetchVideos(trimmed, sortMode);
   };
 
   const handleSelectCategory = (catQuery: string) => {
     setActiveCategory(catQuery);
     setQuery('');
-    void fetchVideos(catQuery);
+    void fetchVideos(catQuery, sortMode);
+  };
+
+  const handleSelectSort = (nextSort: YouTubeSortMode) => {
+    setSortMode(nextSort);
+    void fetchVideos(activeQuery || activeCategory || CATEGORIES[0].query, nextSort);
   };
 
   return (
@@ -227,28 +298,70 @@ export function Stream({ onBack }: StreamProps) {
 
           <button
             type="button"
-            onClick={() => setShowHistory((v) => !v)}
-            aria-label="Riwayat tontonan"
-            className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center shrink-0 transition-all ${
-              showHistory ? 'glass-btn-primary' : 'glass-btn-secondary'
-            }`}
+            onClick={() => void fetchVideos(activeQuery || CATEGORIES[1].query, sortMode)}
+            aria-label="Segarkan video"
+            title="Segarkan hasil terbaru"
+            className="min-w-[38px] min-h-[38px] rounded-xl glass-btn-secondary flex items-center justify-center shrink-0"
           >
-            <Clock className="w-4 h-4" />
+            <RotateCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
 
-        {/* Category Pills */}
-        <div className="max-w-7xl mx-auto mt-2.5 overflow-x-auto no-scrollbar">
-          <div className="flex items-center gap-2 min-w-max pb-0.5">
+        {/* Workspace Tabs + Category & Sort Filter Bar */}
+        <div className="max-w-7xl mx-auto mt-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
+            {(
+              [
+                { id: 'home', label: 'Beranda', Icon: Home },
+                { id: 'later', label: `Nanti (${watchLater.length})`, Icon: Bookmark },
+                { id: 'subs', label: `Subscribe (${subs.length})`, Icon: Bell },
+                { id: 'history', label: `Riwayat (${history.length})`, Icon: Clock },
+              ] as const
+            ).map(({ id, label, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-all ${
+                  activeTab === id ? 'bg-white text-[#0b0f17]' : 'glass-btn-secondary'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {SORT_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => handleSelectSort(opt.id)}
+                data-testid={`stream-sort-${opt.id}`}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border whitespace-nowrap transition-colors ${
+                  sortMode === opt.id
+                    ? 'bg-white text-[#0b0f17] border-white'
+                    : 'bg-white/[0.04] border-white/10 text-[#9aa7bc] hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="max-w-7xl mx-auto mt-2 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-1.5 min-w-max pb-0.5">
             {CATEGORIES.map((cat) => {
-              const active = !showHistory && activeCategory === cat.query;
+              const active = activeTab === 'home' && activeCategory === cat.query;
               return (
                 <button
                   key={cat.label}
                   type="button"
                   onClick={() => handleSelectCategory(cat.query)}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
-                    active ? 'glass-btn-primary' : 'glass-btn-secondary'
+                  className={`px-3 py-1 rounded-xl text-[11px] font-semibold transition-all whitespace-nowrap ${
+                    active ? 'glass-btn-primary' : 'bg-white/[0.04] border border-white/10 text-[#9aa7bc] hover:text-white'
                   }`}
                 >
                   {cat.label}
@@ -297,6 +410,42 @@ export function Stream({ onBack }: StreamProps) {
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {current.channel && current.channel !== 'Tautan Langsung' && (
+                      <button
+                        type="button"
+                        onClick={() => toggleSub(current.channel)}
+                        className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 ${
+                          subs.includes(current.channel) ? 'bg-[#ff2a3c] text-white' : 'glass-btn-secondary'
+                        }`}
+                      >
+                        {subs.includes(current.channel) ? <BellOff className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
+                        <span>{subs.includes(current.channel) ? 'Subscribed' : 'Subscribe'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => toggleWatchLater(current)}
+                      className={`min-h-[38px] px-3 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 ${
+                        watchLater.some((w) => w.id === current.id) ? 'glass-btn-primary' : 'glass-btn-secondary'
+                      }`}
+                    >
+                      {watchLater.some((w) => w.id === current.id) ? (
+                        <BookmarkCheck className="w-3.5 h-3.5" />
+                      ) : (
+                        <Bookmark className="w-3.5 h-3.5" />
+                      )}
+                      <span>{watchLater.some((w) => w.id === current.id) ? 'Tersimpan' : 'Tonton Nanti'}</span>
+                    </button>
+                    {videos.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={playNextVideo}
+                        className="min-h-[38px] px-3 rounded-xl glass-btn-secondary text-xs font-medium inline-flex items-center gap-1.5"
+                      >
+                        <SkipForward className="w-3.5 h-3.5" />
+                        <span>Berikutnya</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setReloadNonce((n) => n + 1)}
@@ -313,7 +462,7 @@ export function Stream({ onBack }: StreamProps) {
                       className="min-h-[38px] px-3.5 rounded-xl glass-btn-secondary text-xs font-medium inline-flex items-center gap-1.5"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Buka YouTube</span>
+                      <span>YouTube</span>
                     </a>
                     <button
                       type="button"
@@ -366,8 +515,91 @@ export function Stream({ onBack }: StreamProps) {
             </section>
           )}
 
-          {/* History View */}
-          {showHistory ? (
+          {/* Watch Later View */}
+          {activeTab === 'later' ? (
+            <section className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="font-display text-lg font-bold text-white">Tonton Nanti ({watchLater.length})</h2>
+                {watchLater.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWatchLater([]);
+                      try { localStorage.removeItem(WATCH_LATER_KEY); } catch { /* ignore */ }
+                    }}
+                    className="text-xs text-[#ee7784] hover:underline inline-flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Hapus Semua
+                  </button>
+                )}
+              </div>
+              {watchLater.length === 0 ? (
+                <div className="glass-panel rounded-2xl p-8 text-center text-sm text-[#9aa7bc]">
+                  Belum ada video disimpan. Saat memutar video, klik tombol &ldquo;Tonton Nanti&rdquo;.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                  {watchLater.map((vid) => (
+                    <button
+                      key={vid.id}
+                      type="button"
+                      onClick={() => handlePlayVideo(vid)}
+                      className="glass-card-interactive rounded-2xl overflow-hidden text-left flex flex-col"
+                    >
+                      <div className="relative aspect-video w-full bg-black overflow-hidden">
+                        <img src={vid.thumbnail} alt={vid.title} loading="lazy" className="w-full h-full object-cover" />
+                        {vid.duration && (
+                          <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-white">
+                            {vid.duration}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-3 space-y-1">
+                        <div className="font-display font-semibold text-sm text-white line-clamp-2 leading-snug">{vid.title}</div>
+                        <div className="text-xs text-[#9aa7bc] truncate">{vid.channel}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : activeTab === 'subs' ? (
+            <section className="space-y-4">
+              <h2 className="font-display text-lg font-bold text-white">Channel Subscribe ({subs.length})</h2>
+              {subs.length === 0 ? (
+                <div className="glass-panel rounded-2xl p-8 text-center text-sm text-[#9aa7bc]">
+                  Belum ada channel favorit. Klik tombol Subscribe saat menonton video untuk memantau konten mereka.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                  {subs.map((ch) => (
+                    <div key={ch} className="glass-panel rounded-2xl p-4 flex items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuery(ch);
+                          setActiveCategory('');
+                          void fetchVideos(ch, 'date');
+                        }}
+                        className="text-left min-w-0 flex-1"
+                      >
+                        <div className="font-display font-semibold text-sm text-white truncate">{ch}</div>
+                        <div className="text-[11px] text-[#7fb0ee] mt-0.5">Lihat video terbaru →</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleSub(ch)}
+                        aria-label={`Batal subscribe ${ch}`}
+                        className="p-2 rounded-xl glass-btn-secondary text-[#ee7784] shrink-0"
+                      >
+                        <BellOff className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : activeTab === 'history' ? (
             <section className="space-y-4">
               <div className="flex items-center justify-between gap-3">
                 <h2 className="font-display text-lg font-bold text-white">Riwayat Tontonan</h2>
@@ -439,7 +671,7 @@ export function Stream({ onBack }: StreamProps) {
                   <p className="text-sm text-[#f5b4bc]">{error}</p>
                   <button
                     type="button"
-                    onClick={() => void fetchVideos(activeCategory || CATEGORIES[0].query)}
+                    onClick={() => void fetchVideos(activeQuery || CATEGORIES[0].query, sortMode)}
                     className="min-h-[40px] px-5 rounded-xl glass-btn-secondary text-xs font-semibold inline-flex items-center gap-2"
                   >
                     <Loader2 className="w-3.5 h-3.5" />
@@ -447,10 +679,17 @@ export function Stream({ onBack }: StreamProps) {
                   </button>
                 </div>
               ) : (
-                <div
-                  className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"
-                  data-testid="stream-video-grid"
-                >
+                <>
+                  <div className="flex items-center justify-between text-xs text-[#8f9eb6] px-0.5">
+                    <span>
+                      Hasil untuk <strong className="text-white">&ldquo;{activeQuery}&rdquo;</strong>
+                    </span>
+                    <span className="font-mono text-[#7fb0ee]">{videos.length} video</span>
+                  </div>
+                  <div
+                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"
+                    data-testid="stream-video-grid"
+                  >
                   {videos.map((vid) => {
                     const isPlaying = current?.id === vid.id;
                     return (
@@ -496,7 +735,8 @@ export function Stream({ onBack }: StreamProps) {
                       </button>
                     );
                   })}
-                </div>
+                  </div>
+                </>
               )}
             </section>
           )}

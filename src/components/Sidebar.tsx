@@ -1,7 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  BookMarked,
+  FileText,
   Grid2X2,
   Home,
+  ListMusic,
   MessageSquareText,
   PlaySquare,
   SlidersHorizontal,
@@ -183,6 +186,33 @@ export function Sidebar({
               >
                 <PlaySquare className="w-4 h-4 shrink-0 text-[#ff5b69]" />
                 <span>Stream YouTube</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenTool('komik')}
+                data-testid="sidebar-open-komik"
+                className="w-full h-[42px] px-3.5 rounded-xl glass-btn-secondary text-xs font-medium flex items-center gap-2.5 whitespace-nowrap"
+              >
+                <BookMarked className="w-4 h-4 shrink-0 text-[#93c5fd]" />
+                <span>Komik &amp; Manhwa</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenTool('musik')}
+                data-testid="sidebar-open-musik"
+                className="w-full h-[42px] px-3.5 rounded-xl glass-btn-secondary text-xs font-medium flex items-center gap-2.5 whitespace-nowrap"
+              >
+                <ListMusic className="w-4 h-4 shrink-0 text-[#6ee7b7]" />
+                <span>Playlist Lagu</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenTool('pdfstudio')}
+                data-testid="sidebar-open-pdfstudio"
+                className="w-full h-[42px] px-3.5 rounded-xl glass-btn-secondary text-xs font-medium flex items-center gap-2.5 whitespace-nowrap"
+              >
+                <FileText className="w-4 h-4 shrink-0 text-[#fbbf24]" />
+                <span>PDF Studio &amp; Unduh</span>
               </button>
             </div>
           </div>

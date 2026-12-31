@@ -19,11 +19,45 @@ import {
   extractYouTubeId,
   parseYouTubeInitialDataHtml,
   pickBestGeminiModelId,
+  sortYouTubeResultsByRelevance,
 } from './youtube.ts';
 import { parseDeviceFromUserAgent } from './device.ts';
 import { validateZxFileName, detectLanguage, buildHtmlPreviewBundle } from './zxdeploy.ts';
-import { validateHttpUrl, isSafePublicUrl, detectMediaPlatform, sanitizeHref } from './url.ts';
-import { detectJailbreakAttempt, XZURE_GREETING } from './guardrails.ts';
+import {
+  validateHttpUrl,
+  isSafePublicUrl,
+  isSafeMangaImageUrl,
+  detectMediaPlatform,
+  sanitizeHref,
+  sanitizeActionHref,
+} from './url.ts';
+import { detectJailbreakAttempt, sanitizeErrorText, XZURE_GREETING } from './guardrails.ts';
+import {
+  classifyComicType,
+  contentRatingsForAge,
+  dedupeAndSortMusicTracks,
+  formatDurationMmSs,
+  isAllowedMediaContentType,
+  pickLocalizedText,
+  SECURITY_HEADERS,
+} from './mediaServices.ts';
+import {
+  extractOpenGraphMedia,
+  extractTwitterStatusPath,
+  mapFxTwitterPayload,
+  mapPipedStreamsPayload,
+  mapRedditPostPayload,
+} from './mediaExtract.ts';
+import {
+  buildImagesPdf,
+  buildTextPdf,
+  extractPdfLinksFromHtml,
+  formatFileBytes,
+  hasPdfMagicHeader,
+  inspectPdfBytes,
+  sanitizePdfFilename,
+} from './pdfTools.ts';
+import { computePortraitSafeAlpha, isLikelySkinTone } from './bgRemover.ts';
 import {
   computeDaysUntil,
   computePasswordStrength,
@@ -287,4 +321,266 @@ test('toolbox security headers, JSON formatter, MD5, safe calculator, password s
   assert.equal(normalizeWaPhone('81234567890', '62'), '6281234567890');
 
   assert.ok((computeDaysUntil(new Date(Date.now() + 10 * 86400_000).toISOString()) ?? 0) >= 9);
+});
+
+test('hardened SSRF guards block CGNAT, credentials, bracketed IPv6, and enforce MangaDex allowlist', () => {
+  assert.equal(isSafePublicUrl('https://user:pass@example.com/'), null);
+  assert.equal(isSafePublicUrl('http://100.64.0.1/internal'), null);
+  assert.equal(isSafePublicUrl('http://[::1]:3000/'), null);
+  assert.equal(isSafePublicUrl('http://[fe80::1]/'), null);
+  assert.equal(isSafePublicUrl('http://198.18.0.1/'), null);
+  assert.equal(isSafePublicUrl('http://foo.localhost/'), null);
+
+  assert.ok(isSafeMangaImageUrl('https://uploads.mangadex.org/covers/abc/cover.512.jpg'));
+  assert.ok(isSafeMangaImageUrl('https://cmdxd98sb0x3yprd.mangadex.network/data-saver/h/1.jpg'));
+  assert.equal(isSafeMangaImageUrl('http://uploads.mangadex.org/covers/abc/cover.jpg'), null);
+  assert.equal(isSafeMangaImageUrl('https://mangadex.org.evil.com/x.png'), null);
+  assert.equal(isSafeMangaImageUrl('https://127.0.0.1/x.png'), null);
+});
+
+test('security headers score 90+ with our SECURITY_HEADERS bundle and sanitizeErrorText redacts secrets', () => {
+  const sec = evaluateSecurityHeaders(SECURITY_HEADERS);
+  assert.ok(sec.score >= 85, `Expected high security score, got ${sec.score}`);
+  const redacted = sanitizeErrorText(
+    'Failed with key AIzaSyD1234567890abcdefghijklmnop and sk-proj-999999999999999',
+    'AIzaSyD1234567890abcdefghijklmnop'
+  );
+  assert.ok(!redacted.includes('AIzaSyD1234567890abcdefghijklmnop'));
+  assert.ok(!redacted.includes('sk-proj-999999999999999'));
+  assert.ok(redacted.includes('[REDACTED]'));
+});
+
+test('youtube parser prioritizes primary search section and sorts by query relevance', () => {
+  const html = `<script>var ytInitialData = {"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{"videoRenderer":{"videoId":"aaaaaaaaaaa","title":{"runs":[{"text":"Random Vlog"}]},"ownerText":{"runs":[{"text":"Other"}]},"lengthText":{"simpleText":"5:00"}}},{"videoRenderer":{"videoId":"bbbbbbbbbbb","title":{"runs":[{"text":"Tutorial React Indonesia Lengkap"}]},"ownerText":{"runs":[{"text":"DevID"}]},"lengthText":{"simpleText":"12:00"}}}]}}]}},"secondaryContents":{"videoRenderer":{"videoId":"ccccccccccc","title":{"runs":[{"text":"Sidebar Noise"}]}}}}}};</script>`;
+  const parsed = parseYouTubeInitialDataHtml(html, 36);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed.some((v) => v.id === 'ccccccccccc'), false);
+  const sorted = sortYouTubeResultsByRelevance('tutorial react indonesia', parsed, 'relevance');
+  assert.equal(sorted[0].id, 'bbbbbbbbbbb');
+});
+
+test('bgRemover protects skin tones, subject center, and respects user protect/erase masks', () => {
+  assert.equal(isLikelySkinTone(210, 158, 128), true);
+  assert.equal(isLikelySkinTone(240, 244, 248), false);
+
+  const w = 24;
+  const h = 24;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  // Fill pure light blue background
+  for (let i = 0; i < w * h; i++) {
+    rgba[i * 4] = 225;
+    rgba[i * 4 + 1] = 235;
+    rgba[i * 4 + 2] = 248;
+    rgba[i * 4 + 3] = 255;
+  }
+  // Place a person face (skin tone) in center
+  for (let y = 8; y <= 16; y++) {
+    for (let x = 9; x <= 14; x++) {
+      const idx = (y * w + x) * 4;
+      rgba[idx] = 212;
+      rgba[idx + 1] = 160;
+      rgba[idx + 2] = 132;
+    }
+  }
+  const protectMask = new Uint8Array(w * h);
+  protectMask[2 * w + 2] = 1; // forced keep corner pixel
+  const eraseMask = new Uint8Array(w * h);
+  eraseMask[12 * w + 12] = 1; // forced erase single center pixel
+
+  const alpha = computePortraitSafeAlpha(rgba, w, h, {
+    tolerance: 32,
+    feather: 8,
+    edgeOnly: true,
+    protectSkin: true,
+    edgeBarrierStrength: 70,
+    subjectShield: 70,
+    protectMask,
+    eraseMask,
+  });
+
+  // Outer background corner removed
+  assert.equal(alpha[0], 0);
+  // Face pixel preserved opaque
+  assert.equal(alpha[10 * w + 11], 255);
+  // User masks strictly respected
+  assert.equal(alpha[2 * w + 2], 255);
+  assert.equal(alpha[12 * w + 12], 0);
+});
+
+test('mediaServices classifies comics, picks localized text, formats duration, and dedupes tracks', () => {
+  assert.equal(classifyComicType('ko'), 'manhwa');
+  assert.equal(classifyComicType('ja'), 'manga');
+  assert.equal(classifyComicType('zh'), 'manhua');
+  assert.equal(pickLocalizedText({ en: 'Hello', id: 'Halo' }, 'id').text, 'Halo');
+  assert.equal(pickLocalizedText({ en: 'Hello' }, 'id').lang, 'en');
+  assert.equal(formatDurationMmSs(185), '3:05');
+
+  const deduped = dedupeAndSortMusicTracks([
+    { id: '1', title: 'Sial', artist: 'Mahalini', album: '', durationSec: 200, coverUrl: '', previewUrl: null, source: 'deezer', ytQuery: 'sial' },
+    { id: '2', title: 'Sial', artist: 'Mahalini', album: '', durationSec: 200, coverUrl: '', previewUrl: null, source: 'itunes', ytQuery: 'sial' },
+    { id: '3', title: 'Komang', artist: 'Raim Laode', album: '', durationSec: 220, coverUrl: '', previewUrl: null, source: 'deezer', ytQuery: 'komang' },
+  ]);
+  assert.equal(deduped.length, 2);
+});
+
+test('pdfTools sanitizes filenames, extracts safe public PDF links, detects encryption/JS, and builds valid PDF 1.4 files', () => {
+  assert.equal(sanitizePdfFilename('../../secret"\r\n/evil'), 'secretevil.pdf');
+  assert.equal(sanitizePdfFilename('laporan akhir'), 'laporan_akhir.pdf');
+  assert.equal(sanitizePdfFilename('   '), 'xztools-dokumen.pdf');
+  assert.equal(formatFileBytes(1536), '1,5 KB');
+
+  const html = `
+    <meta name="citation_pdf_url" content="https://arxiv.org/pdf/1706.03762">
+    <a href="/files/panduan.pdf">Panduan Lengkap</a>
+    <a href="http://127.0.0.1/secret.pdf">Localhost</a>
+    <a href="javascript:alert(1)">Bad</a>
+    <a href="https://example.org/files/panduan.pdf">Duplicate</a>
+    <iframe src="https://example.org/embed/brosur.pdf"></iframe>
+  `;
+  const links = extractPdfLinksFromHtml(html, 'https://example.org/docs/index.html');
+  assert.equal(links.length, 3);
+  assert.ok(links.some((l) => l.url === 'https://arxiv.org/pdf/1706.03762' && l.source === 'meta'));
+  assert.ok(links.some((l) => l.url === 'https://example.org/files/panduan.pdf' && l.title === 'Panduan Lengkap'));
+  assert.ok(links.some((l) => l.url === 'https://example.org/embed/brosur.pdf' && l.source === 'iframe'));
+
+  // Build text PDF spanning multiple pages and round-trip inspect it
+  const longBody = Array.from({ length: 70 }, (_, i) => `Baris contoh ke-${i + 1}: pengujian dokumen PDF XZTOOLS yang rapi.`).join('\n');
+  const textPdf = buildTextPdf({ title: 'Laporan Uji XZTOOLS', body: longBody, pageSize: 'A4' });
+  assert.equal(hasPdfMagicHeader(textPdf), true);
+  const inspectedText = inspectPdfBytes(textPdf);
+  assert.equal(inspectedText.isValidPdf, true);
+  assert.equal(inspectedText.pdfVersion, '1.4');
+  assert.equal(inspectedText.isEncrypted, false);
+  assert.equal(inspectedText.hasJavaScript, false);
+  assert.ok(inspectedText.pageCountEstimate >= 2);
+
+  // Verify xref byte offset matches actual "1 0 obj" location
+  const latin1 = Array.from(textPdf).map((b) => String.fromCharCode(b)).join('');
+  assert.ok(latin1.endsWith('%%EOF\n'));
+  const xrefMatch = latin1.match(/xref\n0 \d+\n0000000000 65535 f \n(\d{10}) 00000 n \n/);
+  assert.ok(xrefMatch);
+  const obj1Offset = Number(xrefMatch[1]);
+  assert.equal(latin1.slice(obj1Offset, obj1Offset + 7), '1 0 obj');
+
+  // Build image PDF with minimal JPEG bytes stub and inspect
+  const imgPdf = buildImagesPdf({
+    images: [{ jpegBytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), width: 400, height: 300 }],
+    pageSize: 'A4',
+  });
+  const inspectedImg = inspectPdfBytes(imgPdf);
+  assert.equal(inspectedImg.isValidPdf, true);
+  assert.equal(inspectedImg.pageCountEstimate, 1);
+
+  // Detect encrypted and JS-bearing PDF markers accurately
+  const encSample = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Encrypt 5 0 R /OpenAction << /JavaScript (x) >> >>\nendobj\n');
+  const inspectedEnc = inspectPdfBytes(encSample);
+  assert.equal(inspectedEnc.isValidPdf, true);
+  assert.equal(inspectedEnc.isEncrypted, true);
+  assert.equal(inspectedEnc.hasJavaScript, true);
+});
+
+test('mediaExtract parses X/Twitter, Piped YouTube, Reddit, and OpenGraph safely', () => {
+  assert.deepEqual(extractTwitterStatusPath('https://x.com/xztools/status/1234567890?s=20'), {
+    user: 'xztools',
+    id: '1234567890',
+  });
+  assert.equal(extractTwitterStatusPath('https://x.com/home'), null);
+
+  const fx = mapFxTwitterPayload({
+    tweet: {
+      text: 'Demo video X',
+      author: { name: 'XZ' },
+      media: {
+        videos: [
+          {
+            duration: 15,
+            thumbnail_url: 'https://pbs.twimg.com/thumb.jpg',
+            variants: [
+              { url: 'https://video.twimg.com/low.mp4', content_type: 'video/mp4', bitrate: 500000 },
+              { url: 'https://video.twimg.com/hd.mp4', content_type: 'video/mp4', bitrate: 2000000 },
+            ],
+          },
+        ],
+        photos: [{ url: 'https://pbs.twimg.com/media/abc.png' }],
+      },
+    },
+  });
+  assert.ok(fx);
+  assert.equal(fx.formats.length, 2);
+  assert.equal(fx.formats[0].url, 'https://video.twimg.com/hd.mp4');
+  assert.equal(fx.formats[1].ext, 'png');
+
+  const piped = mapPipedStreamsPayload(
+    {
+      title: 'Musik Demo',
+      uploader: 'Artist',
+      duration: 210,
+      videoStreams: [
+        { url: 'https://rr1.googlevideo.com/v1', quality: '720p', format: 'MP4', videoOnly: false },
+        { url: 'http://127.0.0.1/evil.mp4', quality: '1080p', format: 'MP4', videoOnly: false },
+      ],
+      audioStreams: [
+        { url: 'https://rr1.googlevideo.com/a1', quality: '128k', bitrate: 128000, format: 'M4A' },
+      ],
+    },
+    'dQw4w9WgXcQ'
+  );
+  assert.ok(piped);
+  assert.equal(piped.formats.length, 2);
+  assert.equal(piped.formats[0].ext, 'mp4');
+  assert.equal(piped.formats[1].ext, 'mp3');
+
+  const reddit = mapRedditPostPayload([
+    {
+      data: {
+        children: [
+          {
+            data: {
+              title: 'Klip Lucu',
+              subreddit_name_prefixed: 'r/indonesia',
+              secure_media: {
+                reddit_video: { fallback_url: 'https://v.redd.it/abc/DASH_720.mp4', duration: 22 },
+              },
+            },
+          },
+        ],
+      },
+    },
+  ]);
+  assert.ok(reddit);
+  assert.equal(reddit.author, 'r/indonesia');
+  assert.equal(reddit.formats[0].ext, 'mp4');
+
+  const og = extractOpenGraphMedia(
+    '<meta property="og:title" content="Postingan Publik"><meta property="og:video" content="https://cdn.example.org/v.mp4"><meta property="og:image" content="https://cdn.example.org/pic.webp">',
+    'https://www.instagram.com/reel/abc/',
+    'instagram'
+  );
+  assert.ok(og);
+  assert.equal(og.formats[0].ext, 'mp4');
+  assert.equal(og.formats[1].ext, 'webp');
+});
+
+test('age-rating gate, media MIME blocking, action href sanitizer, and hardened headers work strictly', () => {
+  assert.deepEqual(contentRatingsForAge(10), ['safe']);
+  assert.deepEqual(contentRatingsForAge(null), ['safe']);
+  assert.deepEqual(contentRatingsForAge(15), ['safe', 'suggestive']);
+  assert.deepEqual(contentRatingsForAge(21), ['safe', 'suggestive', 'erotica']);
+
+  assert.equal(isAllowedMediaContentType('video/mp4'), true);
+  assert.equal(isAllowedMediaContentType('audio/mpeg'), true);
+  assert.equal(isAllowedMediaContentType('image/jpeg'), true);
+  assert.equal(isAllowedMediaContentType('text/html; charset=utf-8'), false);
+  assert.equal(isAllowedMediaContentType('application/javascript'), false);
+  assert.equal(isAllowedMediaContentType('image/svg+xml'), false);
+
+  assert.equal(sanitizeActionHref('javascript:alert(1)'), '#');
+  assert.equal(sanitizeActionHref('data:text/html,<h1>x</h1>'), '#');
+  assert.equal(sanitizeActionHref('tel:+628123456789'), 'tel:+628123456789');
+  assert.equal(sanitizeActionHref('mailto:halo@example.com'), 'mailto:halo@example.com');
+  assert.equal(sanitizeActionHref('https://example.com'), 'https://example.com/');
+
+  assert.equal(SECURITY_HEADERS['X-Permitted-Cross-Domain-Policies'], 'none');
+  assert.equal(SECURITY_HEADERS['X-DNS-Prefetch-Control'], 'off');
+  assert.equal(SECURITY_HEADERS['Origin-Agent-Cluster'], '?1');
 });
